@@ -46,7 +46,7 @@ local function packetsEqual(left, right)
 end
 
 -- choke=0: shift-sized packets are emitted as soon as they are complete.
-local zeroChoke = Pacer.new({ shift = 2, choke = 0, maxChoke = 16 })
+local zeroChoke = Pacer.new({ shift = 2, choke = 0, maxChoke = 16, maxBatch = 16 })
 local zeroPackets = {}
 for tick = 1, 64 do
     appendPackets(zeroPackets, zeroChoke:onTick(tick))
@@ -62,7 +62,7 @@ check("choke 0 packets contain two commands", zeroCountsAreTwo)
 check("choke 0 covers ticks 1..64 exactly", hasExactCoverage(zeroPackets, 64, 2))
 
 -- choke=16: packets are released only at the four 16-tick flush boundaries.
-local choked = Pacer.new({ shift = 2, choke = 16, maxChoke = 16 })
+local choked = Pacer.new({ shift = 2, choke = 16, maxChoke = 16, maxBatch = 16 })
 local chokedPackets = {}
 local flushSizes = {}
 local flushEnds = {}
@@ -100,7 +100,7 @@ check("choke 16 covers ticks 1..64 exactly", hasExactCoverage(chokedPackets, 64,
 check("no packet crosses a flush window", packetsStayInWindow)
 
 -- Clamping at maxChoke must preserve the exact packet sequence.
-local clamped = Pacer.new({ shift = 2, choke = 100, maxChoke = 16 })
+local clamped = Pacer.new({ shift = 2, choke = 100, maxChoke = 16, maxBatch = 16 })
 local clampedPackets = {}
 for tick = 1, 64 do
     appendPackets(clampedPackets, clamped:onTick(tick))
@@ -109,7 +109,7 @@ check("choke above max is reported as clamped", clamped.chokeClamped)
 check("clamped packets equal choke 16 packets", packetsEqual(clampedPackets, chokedPackets))
 
 -- shift=1 sends each command as a packet when choke is zero.
-local singleShift = Pacer.new({ shift = 1, choke = 0, maxChoke = 16 })
+local singleShift = Pacer.new({ shift = 1, choke = 0, maxChoke = 16, maxBatch = 16 })
 local singlePackets = {}
 for tick = 1, 64 do
     appendPackets(singlePackets, singleShift:onTick(tick))
@@ -125,7 +125,7 @@ check("shift 1 packets contain one command", singleCountsAreOne)
 check("shift 1 covers ticks 1..64 exactly", hasExactCoverage(singlePackets, 64, 1))
 
 -- A partial chunk is sent as the final packet of its own choke window.
-local tailPacer = Pacer.new({ shift = 3, choke = 16, maxChoke = 16 })
+local tailPacer = Pacer.new({ shift = 3, choke = 16, maxChoke = 16, maxBatch = 16 })
 local tailPackets = {}
 for tick = 1, 64 do
     appendPackets(tailPackets, tailPacer:onTick(tick))
@@ -177,19 +177,19 @@ check("shift 3 emits five full chunks and one tail per flush", fiveFullChunksPer
 check("shift 3 packets cover ticks without cross-window mixing", tailsStayInWindow and nextTailTick == 65)
 
 local tooLargeShift, tooLargeShiftError = pcall(function()
-    Pacer.new({ shift = 20, choke = 16, maxChoke = 16 })
+    Pacer.new({ shift = 20, choke = 16, maxChoke = 16, maxBatch = 16 })
 end)
 check(
-    "shift above Config.Net.MaxBatch is rejected",
-    not tooLargeShift and string.find(tostring(tooLargeShiftError), "Config.Net.MaxBatch", 1, true) ~= nil
+    "shift above maxBatch is rejected",
+    not tooLargeShift and string.find(tostring(tooLargeShiftError), "maxBatch", 1, true) ~= nil
 )
 
 local invalidTickRejected = not pcall(function()
-    Pacer.new({ shift = 1, choke = 0, maxChoke = 16 }):onTick(1.5)
+    Pacer.new({ shift = 1, choke = 0, maxChoke = 16, maxBatch = 16 }):onTick(1.5)
 end)
 check("non-integer tick is rejected", invalidTickRejected)
 local skippedTickRejected = not pcall(function()
-    Pacer.new({ shift = 1, choke = 0, maxChoke = 16 }):onTick(2)
+    Pacer.new({ shift = 1, choke = 0, maxChoke = 16, maxBatch = 16 }):onTick(2)
 end)
 check("non-consecutive tick is rejected", skippedTickRejected)
 

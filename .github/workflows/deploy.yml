@@ -16,6 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ROJO_VER: "7.8.1"
+      HAS_ROBLOX_KEY: ${{ secrets.ROBLOX_API_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -57,7 +58,7 @@ jobs:
           PY
 
       - name: publish
-        if: steps.ids.outputs.ready == 'yes' && secrets.ROBLOX_API_KEY != ''
+        if: env.HAS_ROBLOX_KEY == 'true' && steps.ids.outputs.ready == 'yes'
         env:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
         run: |
@@ -68,6 +69,6 @@ jobs:
           echo "опубликовано: place ${{ steps.ids.outputs.place }}"
 
       - name: publish skipped
-        if: steps.ids.outputs.ready != 'yes' || secrets.ROBLOX_API_KEY == ''
+        if: env.HAS_ROBLOX_KEY != 'true' || steps.ids.outputs.ready != 'yes'
         run: |
           echo "::notice::Публикация пропущена: нужен ROBLOX_API_KEY в Secrets и place_id/universe_id в deploy.config.json. Готовый плейс лежит в артефактах этого прогона."
