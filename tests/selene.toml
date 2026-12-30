@@ -1,0 +1,2 @@
+# Тесты гоняются в LuaJIT, а не в Roblox: dofile/os.exit здесь законны.
+std = "lua51"

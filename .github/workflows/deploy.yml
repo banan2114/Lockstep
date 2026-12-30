@@ -1,0 +1,73 @@
+name: deploy
+
+# Каждый пуш в main: прогон проверок → сборка .rbxlx → публикация (если настроен ключ).
+# Без ключа workflow остаётся зелёным и просто кладёт готовый файл в артефакты.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      ROJO_VER: "7.8.1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # те же проверки, что локально: линт, стражи, тесты
+      - name: checks
+        run: ./check.sh
+
+      - name: rojo
+        run: |
+          curl -sL -o rojo.zip "https://github.com/rojo-rbx/rojo/releases/download/v$ROJO_VER/rojo-$ROJO_VER-linux-x86_64.zip"
+          unzip -q rojo.zip -d ./rojo
+          chmod +x ./rojo/rojo
+          ./rojo/rojo --version
+
+      - name: build
+        run: ./rojo/rojo build -o lockstep.rbxlx
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lockstep-place
+          path: lockstep.rbxlx
+          if-no-files-found: error
+
+      - name: ids
+        id: ids
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          cfg = json.load(open("deploy.config.json"))
+          place, universe = cfg.get("place_id"), cfg.get("universe_id")
+          ready = bool(place and universe and cfg.get("auto_deploy", True))
+          print(f"place={place or ''}")
+          print(f"universe={universe or ''}")
+          print(f"ready={'yes' if ready else 'no'}")
+          PY
+
+      - name: publish
+        if: steps.ids.outputs.ready == 'yes' && secrets.ROBLOX_API_KEY != ''
+        env:
+          ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
+        run: |
+          ./rojo/rojo upload \
+            --asset-id "${{ steps.ids.outputs.place }}" \
+            --universe-id "${{ steps.ids.outputs.universe }}" \
+            --api-key "$ROBLOX_API_KEY"
+          echo "опубликовано: place ${{ steps.ids.outputs.place }}"
+
+      - name: publish skipped
+        if: steps.ids.outputs.ready != 'yes' || secrets.ROBLOX_API_KEY == ''
+        run: |
+          echo "::notice::Публикация пропущена: нужен ROBLOX_API_KEY в Secrets и place_id/universe_id в deploy.config.json. Готовый плейс лежит в артефактах этого прогона."

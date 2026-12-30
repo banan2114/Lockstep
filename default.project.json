@@ -1,0 +1,24 @@
+{
+  "name": "lockstep",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Lockstep": { "$path": "src/shared" },
+      "Net": {
+        "$className": "Folder",
+        "Motion": { "$className": "RemoteEvent" },
+        "Snapshot": { "$className": "RemoteEvent" },
+        "Shot": { "$className": "RemoteEvent" },
+        "HitConfirm": { "$className": "RemoteEvent" }
+      }
+    },
+    "ServerScriptService": {
+      "Server": { "$path": "src/server" }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Client": { "$path": "src/client" }
+      }
+    }
+  }
+}

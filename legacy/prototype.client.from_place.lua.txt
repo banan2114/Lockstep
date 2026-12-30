@@ -1,0 +1,160 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+
+local LocalPlayer = Players.LocalPlayer
+local Event = ReplicatedStorage:WaitForChild("Replicate") :: RemoteEvent
+
+local settings = {
+	size = Vector3.new(4, 8, 4),
+	speed = 25,
+	startPosition = Vector3.new(0, 20, 0),
+	sensitivity = 0.4,
+	jumpPower = 60
+}
+
+local entityFolder = Instance.new("Folder")
+entityFolder.Name = "CustomEntities"
+entityFolder.Parent = workspace
+
+local move_matrix = {
+	[Enum.KeyCode.W] = Vector3.new( 0,  0, -1),
+	[Enum.KeyCode.S] = Vector3.new( 0,  0,  1),
+	[Enum.KeyCode.A] = Vector3.new(-1,  0,  0),
+	[Enum.KeyCode.D] = Vector3.new( 1,  0,  0)
+}
+
+local entity_list = {}
+
+-- Создаем физического персонажа
+local localChar = Instance.new("Part")
+localChar.Name = "LocalCharacter"
+localChar.Size = settings.size
+localChar.Position = settings.startPosition
+localChar.Anchored = false
+localChar.CanCollide = true
+localChar.Massless = true
+localChar.Transparency = 1
+localChar.Color = Color3.fromRGB(0, 255, 100)
+localChar.CustomPhysicalProperties = PhysicalProperties.new(1, 0.3, 0, 1, 1)
+localChar.Parent = entityFolder
+
+local attachment = Instance.new("Attachment")
+attachment.Parent = localChar
+
+local alignOrientation = Instance.new("AlignOrientation")
+alignOrientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+alignOrientation.Attachment0 = attachment
+alignOrientation.RigidityEnabled = true
+alignOrientation.Parent = localChar
+
+local camera = workspace.CurrentCamera
+local camOffset = Vector3.new(0, 4, 0) 
+camera.CameraType = Enum.CameraType.Scriptable
+
+local fakelag = false
+
+local cameraAngleX = 0
+local cameraAngleY = 0
+
+local function get_move_direction()
+	local dir = Vector3.new()
+	for k, v in pairs(move_matrix) do
+		if UserInputService:IsKeyDown(k) then 
+			dir += v
+		end
+	end
+	return dir.Magnitude > 0 and dir.Unit or Vector3.new()
+end
+
+local function update_remote_character(player, cframeData)
+	if player == LocalPlayer then return end
+
+	if not entity_list[player] then
+		local part = Instance.new("Part")
+		part.Name = player.Name
+		part.Size = settings.size
+		part.Anchored = true
+		part.CanCollide = false
+		part.Color = Color3.fromRGB(200, 50, 50)
+		part.Parent = entityFolder
+		entity_list[player] = part
+	end
+
+	if entity_list[player] then
+		entity_list[player].CFrame = cframeData
+	end
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	if entity_list[player] then
+		entity_list[player]:Destroy()
+		entity_list[player] = nil
+	end
+end)
+
+local handlers = {
+	["Movement"] = function(player, data)
+		update_remote_character(player, data)
+	end,
+}
+
+UserInputService.InputChanged:Connect(function(input, processed)
+	if input.UserInputType == Enum.UserInputType.MouseMovement then
+		local delta = input.Delta
+		cameraAngleX = cameraAngleX - delta.X * settings.sensitivity
+		cameraAngleY = cameraAngleY - delta.Y * settings.sensitivity
+		cameraAngleY = math.clamp(cameraAngleY, -89, 89)
+	end
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+
+	if input.KeyCode == Enum.KeyCode.F then
+		fakelag = not fakelag
+		Event:FireServer("Fakelag", fakelag)
+	end
+
+	if input.KeyCode == Enum.KeyCode.Space then
+		local params = RaycastParams.new()
+		params.FilterDescendantsInstances = {entityFolder}
+		local ray = workspace:Raycast(localChar.Position, Vector3.new(0, -(settings.size.Y/2 + 0.5), 0), params)
+
+		if ray then
+			local currentVel = localChar.AssemblyLinearVelocity
+			localChar.AssemblyLinearVelocity = Vector3.new(currentVel.X, settings.jumpPower, currentVel.Z)
+		end
+	end
+
+	if input.UserInputType == Enum.UserInputType.MouseButton1 then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+	end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+
+	local camRotCFrame = CFrame.Angles(0, math.rad(cameraAngleX), 0) * CFrame.Angles(math.rad(cameraAngleY), 0, 0)
+	local inputDir = get_move_direction()
+
+	alignOrientation.CFrame = CFrame.Angles(0, math.rad(cameraAngleX), 0)
+
+	local moveDir = (CFrame.Angles(0, math.rad(cameraAngleX), 0) * inputDir) * settings.speed
+
+	local currentVel = localChar.AssemblyLinearVelocity
+	localChar.AssemblyLinearVelocity = Vector3.new(moveDir.X, currentVel.Y, moveDir.Z)
+
+	camera.CFrame = CFrame.new(localChar.Position) * camRotCFrame * CFrame.new(camOffset)
+
+	Event:FireServer("Movement", localChar.CFrame)
+end)
+
+Event.OnClientEvent:Connect(function(player, header, data)
+	if not (header and data and player) then return end
+	local handler = handlers[header]
+	if handler then
+		handler(player, data)
+	end
+end)
