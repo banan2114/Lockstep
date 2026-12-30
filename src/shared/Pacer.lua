@@ -1,6 +1,16 @@
 -- Deterministic command packet pacing. This module is plain Lua and has no Roblox dependencies.
 
 local Pacer = {}
+local Config
+
+-- selene: allow(unscoped_variables)
+local runningScript = script
+if runningScript ~= nil then
+    Config = require(runningScript.Parent.Config)
+else
+    -- selene: allow(unscoped_variables)
+    Config = dofile("src/shared/Config.lua")
+end
 
 local function isInteger(value)
     return type(value) == "number" and value == math.floor(value)
@@ -13,6 +23,10 @@ end
 function Pacer.new(options)
     assert(type(options) == "table", "options must be a table")
     requireInteger(options.shift, "shift", 1)
+    assert(
+        options.shift <= Config.Net.MaxBatch,
+        "shift must be <= Config.Net.MaxBatch (" .. Config.Net.MaxBatch .. ")"
+    )
     requireInteger(options.choke, "choke", 0)
     requireInteger(options.maxChoke, "maxChoke", 0)
 
@@ -28,7 +42,6 @@ function Pacer.new(options)
     local nextTick = 1
     local immediateBuffer = {}
     local windowBuffer = {}
-    local retainedRemainders = {}
 
     function pacer:onTick(tick)
         assert(isInteger(tick), "tick must be an integer")
@@ -67,9 +80,8 @@ function Pacer.new(options)
 
         local remainderCount = #windowBuffer - completeCount
         if remainderCount > 0 then
-            -- Keep each flush's incomplete tail separate: it can never be combined
-            -- with commands from a later flush to form a cross-window packet.
-            retainedRemainders[#retainedRemainders + 1] = {
+            -- Send the short tail with this flush, never combining it with another window.
+            packets[#packets + 1] = {
                 from = windowBuffer[completeCount + 1],
                 to = windowBuffer[#windowBuffer],
                 count = remainderCount,

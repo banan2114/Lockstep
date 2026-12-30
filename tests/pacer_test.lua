@@ -124,6 +124,51 @@ end
 check("shift 1 packets contain one command", singleCountsAreOne)
 check("shift 1 covers ticks 1..64 exactly", hasExactCoverage(singlePackets, 64, 1))
 
+-- A partial chunk is sent as the final packet of its own choke window.
+local tailPacer = Pacer.new({ shift = 3, choke = 16, maxChoke = 16 })
+local tailPackets = {}
+for tick = 1, 64 do
+    appendPackets(tailPackets, tailPacer:onTick(tick))
+end
+local tailCount = 0
+local tailWindows = {}
+local tailTotal = 0
+local nextTailTick = 1
+local tailsStayInWindow = true
+for i = 1, #tailPackets do
+    local packet = tailPackets[i]
+    tailTotal = tailTotal + packet.count
+    if packet.count < 3 then
+        tailCount = tailCount + 1
+        local window = math.floor((packet.from - 1) / 16) + 1
+        tailWindows[window] = (tailWindows[window] or 0) + 1
+    end
+    if packet.from ~= nextTailTick or packet.to - packet.from + 1 ~= packet.count then
+        tailsStayInWindow = false
+    end
+    if math.floor((packet.from - 1) / 16) ~= math.floor((packet.to - 1) / 16) then
+        tailsStayInWindow = false
+    end
+    nextTailTick = packet.to + 1
+end
+local oneTailPerFlush = tailCount == 4
+for window = 1, 4 do
+    if tailWindows[window] ~= 1 then
+        oneTailPerFlush = false
+    end
+end
+check("shift 3 sends all 64 commands including tails", tailTotal == 64, tailTotal)
+check("shift 3 sends one tail per flush", oneTailPerFlush, tailCount)
+check("shift 3 packets cover ticks without cross-window mixing", tailsStayInWindow and nextTailTick == 65)
+
+local tooLargeShift, tooLargeShiftError = pcall(function()
+    Pacer.new({ shift = 20, choke = 16, maxChoke = 16 })
+end)
+check(
+    "shift above Config.Net.MaxBatch is rejected",
+    not tooLargeShift and string.find(tostring(tooLargeShiftError), "Config.Net.MaxBatch", 1, true) ~= nil
+)
+
 local invalidTickRejected = not pcall(function()
     Pacer.new({ shift = 1, choke = 0, maxChoke = 16 }):onTick(1.5)
 end)
