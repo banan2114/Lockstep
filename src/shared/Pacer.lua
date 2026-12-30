@@ -1,16 +1,6 @@
 -- Deterministic command packet pacing. This module is plain Lua and has no Roblox dependencies.
 
 local Pacer = {}
-local Config
-
--- selene: allow(unscoped_variables)
-local runningScript = script
-if runningScript ~= nil then
-    Config = require(runningScript.Parent.Config)
-else
-    -- selene: allow(unscoped_variables)
-    Config = dofile("src/shared/Config.lua")
-end
 
 local function isInteger(value)
     return type(value) == "number" and value == math.floor(value)
@@ -23,10 +13,8 @@ end
 function Pacer.new(options)
     assert(type(options) == "table", "options must be a table")
     requireInteger(options.shift, "shift", 1)
-    assert(
-        options.shift <= Config.Net.MaxBatch,
-        "shift must be <= Config.Net.MaxBatch (" .. Config.Net.MaxBatch .. ")"
-    )
+    requireInteger(options.maxBatch, "maxBatch", 1)
+    assert(options.shift <= options.maxBatch, "shift must be <= maxBatch (" .. options.maxBatch .. ")")
     requireInteger(options.choke, "choke", 0)
     requireInteger(options.maxChoke, "maxChoke", 0)
 
