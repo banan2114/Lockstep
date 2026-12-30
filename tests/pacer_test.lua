@@ -132,16 +132,26 @@ for tick = 1, 64 do
 end
 local tailCount = 0
 local tailWindows = {}
+local fullChunksPerWindow = {}
 local tailTotal = 0
 local nextTailTick = 1
 local tailsStayInWindow = true
+local chunksHaveExpectedSizes = true
 for i = 1, #tailPackets do
     local packet = tailPackets[i]
     tailTotal = tailTotal + packet.count
+    local window = math.floor((packet.from - 1) / 16) + 1
     if packet.count < 3 then
         tailCount = tailCount + 1
-        local window = math.floor((packet.from - 1) / 16) + 1
         tailWindows[window] = (tailWindows[window] or 0) + 1
+        if packet.count ~= 1 or packet.to ~= window * 16 then
+            chunksHaveExpectedSizes = false
+        end
+    else
+        fullChunksPerWindow[window] = (fullChunksPerWindow[window] or 0) + 1
+        if packet.count ~= 3 then
+            chunksHaveExpectedSizes = false
+        end
     end
     if packet.from ~= nextTailTick or packet.to - packet.from + 1 ~= packet.count then
         tailsStayInWindow = false
@@ -152,13 +162,18 @@ for i = 1, #tailPackets do
     nextTailTick = packet.to + 1
 end
 local oneTailPerFlush = tailCount == 4
+local fiveFullChunksPerFlush = #tailPackets == 24
 for window = 1, 4 do
     if tailWindows[window] ~= 1 then
         oneTailPerFlush = false
     end
+    if fullChunksPerWindow[window] ~= 5 then
+        fiveFullChunksPerFlush = false
+    end
 end
 check("shift 3 sends all 64 commands including tails", tailTotal == 64, tailTotal)
 check("shift 3 sends one tail per flush", oneTailPerFlush, tailCount)
+check("shift 3 emits five full chunks and one tail per flush", fiveFullChunksPerFlush and chunksHaveExpectedSizes)
 check("shift 3 packets cover ticks without cross-window mixing", tailsStayInWindow and nextTailTick == 65)
 
 local tooLargeShift, tooLargeShiftError = pcall(function()
