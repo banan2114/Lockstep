@@ -42,7 +42,13 @@ def scan(guard, rel, pattern, why, allow=None):
 
 # --- 1. Симуляция обязана быть детерминированной -----------------------------
 NONDET = r"\b(os\.clock|tick\s*\(|math\.random|Random\.new|GetServerTimeNow|DateTime\.now|os\.time|task\.wait|wait\s*\()"
-for f in ("src/shared/Sim.lua", "src/shared/Commands.lua"):
+DETERMINISTIC_MODULES = (
+    "src/shared/Sim.lua",
+    "src/shared/Commands.lua",
+    "src/shared/Pacer.lua",
+    "src/shared/Tickbase.lua",
+)
+for f in DETERMINISTIC_MODULES:
     scan(
         "determinism",
         f,
