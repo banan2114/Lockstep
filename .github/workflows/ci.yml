@@ -29,6 +29,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: install stylua
         run: |
           mkdir -p .tools
@@ -61,3 +65,9 @@ jobs:
           curl -sL -o luau.zip https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip
           unzip -q luau.zip -d luau
           ./luau/luau-analyze --mode=nonstrict src/shared src/server src/client || true
+
+      - name: full check.sh
+        run: |
+          OUTPUT="$(PATH="$PWD/.tools:$PATH" bash -c './check.sh; echo EXIT=$?')"
+          printf '%s\n' "$OUTPUT"
+          printf '%s\n' "$OUTPUT" | grep -q '^EXIT=0$'
