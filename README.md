@@ -17,4 +17,4 @@ check.sh       локальный прогон CI: stylua + selene + тесты
 ```
 
 Сборка и деплой — `DEPLOY.md` (локально: `./dev.sh`).
-Дорожная карта — `ROADMAP.md`, правила для PR — `CONTRIBUTING.md`, чек-лист ревью — `REVIEW.md`, числа игры — `Config.lua` и `DESIGN.md`.
+Дорожная карта — `ROADMAP.md`, решения — `DECISIONS.md`, правила для PR и чек-лист ревью — `PROCESS.md`, числа игры — `Config.lua` и `DESIGN.md`.

@@ -64,7 +64,7 @@ jobs:
         run: |
           ./rojo/rojo upload \
             --asset-id "${{ steps.ids.outputs.place }}" \
-            --universe-id "${{ steps.ids.outputs.universe }}" \
+            --universe_id "${{ steps.ids.outputs.universe }}" \
             --api-key "$ROBLOX_API_KEY"
           echo "опубликовано: place ${{ steps.ids.outputs.place }}"
 
