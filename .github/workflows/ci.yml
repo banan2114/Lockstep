@@ -68,6 +68,8 @@ jobs:
 
       - name: full check.sh
         run: |
-          OUTPUT="$(PATH="$PWD/.tools:$PATH" bash -c './check.sh; echo EXIT=$?')"
-          printf '%s\n' "$OUTPUT"
-          printf '%s\n' "$OUTPUT" | grep -q '^EXIT=0$'
+          set +e
+          PATH="$PWD/.tools:$PATH" ./check.sh
+          STATUS=$?
+          echo "EXIT=$STATUS"
+          exit "$STATUS"
