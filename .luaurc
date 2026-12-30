@@ -1,0 +1,8 @@
+{
+  "languageMode": "nonstrict",
+  "lint": {
+    "*": true,
+    "LocalShadow": true,
+    "UnusedVariable": true
+  }
+}

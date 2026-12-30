@@ -1,0 +1,70 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+
+local Event = Instance.new("RemoteEvent"); do
+	Event.Name = "Replicate"
+	Event.Parent = ReplicatedStorage
+end
+
+local TICK_DELAY = 8
+local entity_list = {}
+
+local handlers = {
+	["Movement"] = function(player, data, entity)
+		if not entity then
+			return
+		end
+		
+		entity.origin = data
+	end,
+
+	["Fakelag"] = function(player, data, entity)
+		entity.lag = data
+	end,
+}
+
+Players.PlayerAdded:Connect(function(player)
+	entity_list[player] = {
+		origin = CFrame.new(),
+		hist = {},
+		lag = false,
+	}
+end)
+
+Players.PlayerRemoving:Connect(function(p)
+	entity_list[p] = nil
+end)
+
+Event.OnServerEvent:Connect(function(player, header, data)
+	if (header == nil or data == nil) then
+		return
+	end
+	
+	local handler = handlers[header]
+	if not handler then
+		return
+	end
+	
+	local entity = entity_list[player]
+	
+	handler(player, data, entity)
+end)
+
+RunService.Heartbeat:Connect(function()
+	for p, d in pairs(entity_list) do
+		table.insert(d.hist, d.origin)
+		if #d.hist > TICK_DELAY then
+			d.hitCF = d.hist[1]
+			table.remove(d.hist, 1)
+		end
+	end
+
+	for player, data in pairs(entity_list) do
+		if data.lag then
+			continue
+		end
+		
+		Event:FireAllClients(player, "Movement", data.origin)
+	end
+end)

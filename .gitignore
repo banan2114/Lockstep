@@ -1,0 +1,31 @@
+# артефакты Roblox — в репозитории им не место
+*.rbxl
+*.rbxlx
+*.rbxm
+*.rbxmx
+*.rbxlx.txt
+*.rbxm.lock
+
+# сборка Rojo и кеши инструментов
+/build/
+/out/
+/.rojo/
+sourcemap.json
+
+# секреты: ключи, вебхуки, токены — только SecretStore
+.env
+.env.*
+*.secret
+secrets/
+config.local.lua
+
+# python/тестовая мишура
+__pycache__/
+*.pyc
+
+# редакторы и ОС
+.DS_Store
+.idea/
+.vscode/
+.tools/
+build.rbxlx
