@@ -49,6 +49,19 @@ Config.Combat = {
     MaxRewindTicks = 192,
 }
 
+Config.View = {
+    InterpTicks = 4,
+    BodyMaxDist = 500,
+    Fov = 90,
+    Sens = 1.0,
+    CrosshairSize = 6,
+    CrosshairGap = 4,
+    CrosshairThickness = 2,
+    CrosshairColor = { 1, 1, 1 },
+    ViewmodelOn = true,
+    Recoil = 0.8,
+}
+
 Config.Match = {
     RoundTime = 115,
     FreezeTime = 5,

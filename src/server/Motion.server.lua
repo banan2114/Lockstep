@@ -139,6 +139,7 @@ local function onCharacter(player, character)
         humanoid.AutoRotate = false
     end
 
+    character:SetAttribute("Parked", true)
     st.root = hrp
     st.humanoid = humanoid
     st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
@@ -383,7 +384,22 @@ RunService.Heartbeat:Connect(function(dt)
             for _, cmd in ipairs(r.commands) do
                 applyCommand(player, st, cmd)
             end
-            if st.serverTick % Config.Net.SnapshotEvery == 0 then
+        end
+        local serverTickNow = 0
+        for _, st in pairs(state) do
+            serverTickNow = math.max(serverTickNow, st.serverTick)
+        end
+        if serverTickNow % Config.Net.SnapshotEvery == 0 then
+            local entities = {}
+            for entityPlayer, entityState in pairs(state) do
+                entities[#entities + 1] = {
+                    id = entityPlayer,
+                    pos = { x = entityState.pos.X, y = entityState.pos.Y, z = entityState.pos.Z },
+                    yaw = math.deg(entityState.yaw),
+                    alive = entityState.humanoid ~= nil and entityState.humanoid.Health > 0,
+                }
+            end
+            for player, st in pairs(state) do
                 if Config.Net.Debug then
                     st.snap = (st.snap or 0) + 1
                 end
@@ -392,6 +408,7 @@ RunService.Heartbeat:Connect(function(dt)
                     simTick = st.lastApplied,
                     pos = st.pos,
                     grounded = st.grounded,
+                    entities = entities,
                 })
             end
         end
