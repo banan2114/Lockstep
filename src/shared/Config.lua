@@ -13,7 +13,7 @@ Config.Net = {
     MaxChoke = 16, -- серверный кап удержания команд
     MaxProcessPerTick = 16, -- максимум команд, симулируемых за серверный тик
     History = 192, -- ring buffer тиков на игрока (3 секунды)
-    SnapshotEvery = 8, -- снапшот позиции каждые N тиков
+    SnapshotEvery = 2, -- снапшот позиции каждые N тиков
     SnapDistance = 6, -- если расхождение больше — клиент жёстко встаёт на сервер
     Quant = 32767, -- i16-квантование оси движения (как в Counterstrafe)
     Debug = true, -- выводить диагностику в Output
@@ -21,15 +21,17 @@ Config.Net = {
 }
 
 Config.Move = {
-    RunSpeed = 250, -- юнитов/с (studs)
+    RunSpeed = 22, -- studs/с
     WalkAccel = 10, -- экспонента разгона на земле
     Friction = 5.4, -- экспонента трения на земле
     AirAccel = 0.9, -- воздушный контроль (surf-агрессия)
-    AirSpeedCap = 48, -- лимит воздушной прибавки за тик (surf не разгоняется в космос)
-    JumpVelocity = 210,
-    Gravity = 800,
-    StepDown = 0.6, -- насколько сглаживаем ступеньки по земле
-    StepUp = 0.5, -- на сколько пробуем подняться, прежде чем искать пол
+    AirSpeedCap = 5, -- лимит воздушной прибавки за тик
+    JumpVelocity = 40,
+    Gravity = 196.2,
+    StepDown = 1.0, -- насколько сглаживаем ступеньки по земле
+    StepUp = 1.0, -- на сколько пробуем подняться, прежде чем искать пол
+    DuckScale = 0.4,
+    DuckEyeHeight = 3.0,
     MaxSlopeCos = 0.7, -- cos угла проходимого склона
 }
 
@@ -45,6 +47,19 @@ Config.Combat = {
     FireCooldownTicks = 8,
     MaxUnlagTicks = 13,
     MaxRewindTicks = 192,
+}
+
+Config.View = {
+    InterpTicks = 4,
+    BodyMaxDist = 500,
+    Fov = 90,
+    Sens = 1.0,
+    CrosshairSize = 6,
+    CrosshairGap = 4,
+    CrosshairThickness = 2,
+    CrosshairColor = { 1, 1, 1 },
+    ViewmodelOn = true,
+    Recoil = 0.8,
 }
 
 Config.Match = {

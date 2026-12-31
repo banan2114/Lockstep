@@ -6,16 +6,20 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local Debris = game:GetService("Debris")
 local ContextActionService = game:GetService("ContextActionService")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Commands = require(Core.Commands)
 local Sim = require(Core.Sim)
+local Bodies = require(Core.Bodies)
+local Interp = require(Core.Interp)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
+local ShotResult = Net:WaitForChild("shot_result")
 
 local player = Players.LocalPlayer
 
@@ -31,6 +35,26 @@ local history = {}
 local lastSnapshotError = 0
 local ducking = false
 local corr, lastRej, resync = 0, "-", 0
+local worldSnapshots = Interp.new(8)
+local latestWorldTick = 0
+local bodyFolder = Instance.new("Folder")
+bodyFolder.Name = "Bodies"
+bodyFolder.Parent = workspace
+local bodyModels = {}
+local viewYaw, viewPitch, recoilKick = 0, 0, 0
+local settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
+local camera = workspace.CurrentCamera
+
+local function viewSetting(name)
+    settingsFolder = settingsFolder or ReplicatedStorage:FindFirstChild("Settings")
+    if settingsFolder then
+        local value = settingsFolder:GetAttribute(name)
+        if value ~= nil then
+            return value
+        end
+    end
+    return Config.View[name]
+end
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -61,10 +85,313 @@ local function onCharacter(newCharacter)
     history = {}
 end
 
-player.CharacterAdded:Connect(onCharacter)
-if player.Character then
-    onCharacter(player.Character)
+local function makeBodyPart(model, name, size, color, transparency)
+    local part = Instance.new("Part")
+    part.Name = name
+    part.Size = size
+    part.Color = color
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Transparency = transparency or 0
+    part.Parent = model
+    return part
 end
+
+local function hideParkedRig(rig)
+    local function hideParts()
+        if not Bodies.isParked(rig) then
+            return
+        end
+        for _, descendant in ipairs(rig:GetDescendants()) do
+            if descendant:IsA("BasePart") then
+                descendant.LocalTransparencyModifier = 1
+            end
+        end
+    end
+    hideParts()
+    rig:GetAttributeChangedSignal("Parked"):Connect(hideParts)
+    rig.DescendantAdded:Connect(function(descendant)
+        if descendant:IsA("BasePart") and Bodies.isParked(rig) then
+            descendant.LocalTransparencyModifier = 1
+        end
+    end)
+end
+
+local function ensureBody(rig)
+    local model = bodyModels[rig]
+    if model and model.Parent then
+        return model
+    end
+    model = Instance.new("Model")
+    model.Name = "Body_" .. rig.Name
+    local rootPart = makeBodyPart(model, "HumanoidRootPart", Vector3.new(1, 1, 1), Color3.new(1, 1, 1), 1)
+    model.PrimaryPart = rootPart
+    local torso = makeBodyPart(model, "Torso", Vector3.new(2, 2, 1), Color3.fromRGB(65, 105, 225))
+    local head = makeBodyPart(model, "Head", Vector3.new(1, 1, 1), Color3.fromRGB(235, 190, 150))
+    local leftLeg = makeBodyPart(model, "LeftLeg", Vector3.new(1, 2, 1), Color3.fromRGB(45, 45, 55))
+    local rightLeg = makeBodyPart(model, "RightLeg", Vector3.new(1, 2, 1), Color3.fromRGB(45, 45, 55))
+    model.Parent = bodyFolder
+    bodyModels[rig] = model
+    model:SetAttribute("TorsoPart", torso.Name)
+    model:SetAttribute("HeadPart", head.Name)
+    model:SetAttribute("LeftLegPart", leftLeg.Name)
+    model:SetAttribute("RightLegPart", rightLeg.Name)
+    return model
+end
+
+Bodies.setRenderer(function(char)
+    return bodyModels[char]
+end)
+
+local function onLocalCharacter(newCharacter)
+    onCharacter(newCharacter)
+    hideParkedRig(newCharacter)
+end
+
+local function watchPlayer(otherPlayer)
+    local function watchCharacter(char)
+        hideParkedRig(char)
+    end
+    otherPlayer.CharacterAdded:Connect(watchCharacter)
+    otherPlayer.CharacterRemoving:Connect(function(char)
+        local model = bodyModels[char]
+        if model then
+            model:Destroy()
+            bodyModels[char] = nil
+        end
+    end)
+    if otherPlayer.Character then
+        watchCharacter(otherPlayer.Character)
+    end
+end
+
+for _, otherPlayer in ipairs(Players:GetPlayers()) do
+    if otherPlayer ~= player then
+        watchPlayer(otherPlayer)
+    end
+end
+Players.PlayerAdded:Connect(function(otherPlayer)
+    if otherPlayer ~= player then
+        watchPlayer(otherPlayer)
+    end
+end)
+
+player.CharacterAdded:Connect(onLocalCharacter)
+if player.Character then
+    onLocalCharacter(player.Character)
+end
+
+local cameraGui = Instance.new("ScreenGui")
+cameraGui.Name = "LockstepHUD"
+cameraGui.IgnoreGuiInset = true
+cameraGui.ResetOnSpawn = false
+cameraGui.Parent = player:WaitForChild("PlayerGui")
+local crosshair = {}
+for _, name in ipairs({ "Up", "Down", "Left", "Right", "Dot" }) do
+    local frame = Instance.new("Frame")
+    frame.Name = name
+    frame.BorderSizePixel = 0
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Parent = cameraGui
+    crosshair[name] = frame
+end
+local hitMarkerFrames = {}
+for index = 1, 4 do
+    local frame = Instance.new("Frame")
+    frame.Name = "HitMarker" .. index
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.fromScale(0.5, 0.5)
+    frame.Size = UDim2.fromOffset(9, 2)
+    frame.Rotation = index % 2 == 0 and -45 or 45
+    frame.BorderSizePixel = 0
+    frame.BackgroundColor3 = Color3.new(1, 1, 1)
+    frame.Visible = false
+    frame.Parent = cameraGui
+    hitMarkerFrames[#hitMarkerFrames + 1] = frame
+end
+local hitMarkerGeneration = 0
+
+local viewModel = Instance.new("Model")
+viewModel.Name = "LockstepViewmodel"
+local viewParts = {}
+local function makeViewPart(name, size, color)
+    local part = Instance.new("Part")
+    part.Name = name
+    part.Size = size
+    part.Color = color
+    part.Material = Enum.Material.Metal
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Parent = viewModel
+    viewParts[name] = part
+end
+makeViewPart("Grip", Vector3.new(0.22, 0.42, 0.26), Color3.fromRGB(35, 35, 38))
+makeViewPart("Slide", Vector3.new(0.24, 0.18, 0.62), Color3.fromRGB(90, 92, 98))
+makeViewPart("Barrel", Vector3.new(0.1, 0.1, 0.28), Color3.fromRGB(25, 25, 28))
+
+local effectLimits = { flash = 2, tracer = 2, spark = 16 }
+local effectPools = { flash = {}, tracer = {}, spark = {} }
+local effectCreated = { flash = 0, tracer = 0, spark = 0 }
+local activeEffects = 0
+local function createEffectRecord(kind)
+    local part = Instance.new("Part")
+    part.Name = "ShotEffect_" .. kind
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Material = Enum.Material.Neon
+    part.CastShadow = false
+    if kind == "flash" then
+        local light = Instance.new("PointLight")
+        light.Color = Color3.fromRGB(255, 210, 120)
+        light.Brightness = 3
+        light.Range = 8
+        light.Parent = part
+    end
+    effectCreated[kind] = effectCreated[kind] + 1
+    return { kind = kind, part = part, active = false }
+end
+local function acquireEffect(kind)
+    local pool = effectPools[kind]
+    local record = table.remove(pool)
+    if not record and effectCreated[kind] < effectLimits[kind] then
+        record = createEffectRecord(kind)
+    end
+    if not record then
+        return nil
+    end
+    record.active = true
+    record.part.Parent = workspace
+    activeEffects = activeEffects + 1
+    return record
+end
+local function releaseEffect(record)
+    if not record or not record.active then
+        return
+    end
+    record.active = false
+    local light = record.part:FindFirstChildOfClass("PointLight")
+    if light then
+        light.Enabled = false
+    end
+    record.part.Parent = nil
+    activeEffects = math.max(0, activeEffects - 1)
+    table.insert(effectPools[record.kind], record)
+end
+local function scheduleEffectRelease(record, lifetime)
+    task.delay(lifetime, function()
+        releaseEffect(record)
+    end)
+end
+
+UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        local sensitivity = viewSetting("Sens") or 1
+        viewYaw = (viewYaw - input.Delta.X * sensitivity * 0.002 + math.pi) % (math.pi * 2) - math.pi
+        viewPitch = math.clamp(viewPitch - input.Delta.Y * sensitivity * 0.002, -89, 89)
+    end
+end)
+UserInputService.WindowFocusReleased:Connect(function()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+end)
+UserInputService.WindowFocused:Connect(function()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+end)
+
+local function createShotEffects()
+    camera = workspace.CurrentCamera
+    if not camera then
+        return
+    end
+    local cameraOrigin = camera.CFrame.Position
+    local direction = camera.CFrame.LookVector * Config.Combat.Range
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local exclusions = { bodyFolder, viewModel }
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if otherPlayer.Character then
+            exclusions[#exclusions + 1] = otherPlayer.Character
+        end
+    end
+    params.FilterDescendantsInstances = exclusions
+    local rayResult = workspace:Raycast(cameraOrigin, direction, params)
+    local hitPosition = rayResult and rayResult.Position or cameraOrigin + direction
+    local muzzle = camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
+
+    local flash = acquireEffect("flash")
+    if flash then
+        flash.part.Size = Vector3.new(0.22, 0.22, 0.22)
+        flash.part.Color = Color3.fromRGB(255, 190, 85)
+        flash.part.CFrame = muzzle
+        local light = flash.part:FindFirstChildOfClass("PointLight")
+        if light then
+            light.Enabled = true
+        end
+        scheduleEffectRelease(flash, 0.06)
+    end
+
+    local tracer = acquireEffect("tracer")
+    if tracer then
+        local length = (hitPosition - muzzle.Position).Magnitude
+        tracer.part.Size = Vector3.new(0.035, 0.035, math.max(length, 0.05))
+        tracer.part.Color = Color3.fromRGB(255, 235, 145)
+        tracer.part.CFrame = CFrame.lookAt((muzzle.Position + hitPosition) * 0.5, hitPosition)
+        scheduleEffectRelease(tracer, 0.04)
+    end
+
+    if rayResult then
+        local sparkCount = math.random(3, 5)
+        for _ = 1, sparkCount do
+            local spark = acquireEffect("spark")
+            if spark then
+                spark.part.Size = Vector3.new(0.07, 0.07, 0.07)
+                spark.part.Color = Color3.fromRGB(255, 205, 100)
+                local offset =
+                    Vector3.new(math.random(-10, 10) / 100, math.random(-10, 10) / 100, math.random(-10, 10) / 100)
+                spark.part.CFrame = CFrame.new(hitPosition + offset)
+                local lifetimeMarker = Instance.new("Attachment")
+                lifetimeMarker.Name = "SparkLifetime"
+                lifetimeMarker.Parent = spark.part
+                Debris:AddItem(lifetimeMarker, 0.3)
+                scheduleEffectRelease(spark, 0.3)
+            end
+        end
+    end
+    if Config.Net.Debug then
+        print(string.format("[ls][client][effects] active=%d", activeEffects))
+    end
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
+        recoilKick = recoilKick + (viewSetting("Recoil") or 0.8)
+        createShotEffects()
+    end
+end)
+
+ShotResult.OnClientEvent:Connect(function(result)
+    if not result.hit then
+        return
+    end
+    hitMarkerGeneration = hitMarkerGeneration + 1
+    local generation = hitMarkerGeneration
+    for _, frame in ipairs(hitMarkerFrames) do
+        frame.Visible = true
+    end
+    task.delay(0.12, function()
+        if generation == hitMarkerGeneration then
+            for _, frame in ipairs(hitMarkerFrames) do
+                frame.Visible = false
+            end
+        end
+    end)
+end)
 
 local function axis(positive, negative)
     local a = UserInputService:IsKeyDown(positive) and 1 or 0
@@ -86,10 +413,9 @@ RunService.Heartbeat:Connect(function(dt)
         return
     end
 
-    -- yaw берём с камеры: в FPS смотреть должен клиент, а движение считает сервер
-    local look = workspace.CurrentCamera.CFrame.LookVector
-    local yaw = math.atan2(-look.X, -look.Z)
-    local pitch = math.deg(math.asin(math.clamp(look.Y, -1, 1)))
+    -- Углы камеры принадлежат клиенту; pitch уже включает визуальную отдачу.
+    local yaw = viewYaw
+    local pitch = math.clamp(viewPitch + recoilKick, -89, 89)
     pred.yaw = yaw
 
     local fwd = axis(Enum.KeyCode.W, Enum.KeyCode.S)
@@ -110,8 +436,12 @@ RunService.Heartbeat:Connect(function(dt)
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
+            local viewTick = math.min(
+                tick,
+                math.max(0, Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks))
+            )
             local cmd =
-                { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch, simTickRef }
+                { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch, viewTick }
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)
@@ -155,14 +485,106 @@ RunService.Heartbeat:Connect(function(dt)
             Motion:FireServer(batch)
         end
     end
+end)
 
-    -- видимое тело идёт за предсказанием; в продакшене вместо этого двигают
-    -- локальную копию (см. Bodies), чтобы репликация сервера не дралась с клиентом
-    root.CFrame = CFrame.new(pred.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, pred.yaw, 0)
-    root.AssemblyLinearVelocity = pred.vel
+RunService.RenderStepped:Connect(function(dt)
+    camera = workspace.CurrentCamera
+    if camera then
+        camera.CameraType = Enum.CameraType.Scriptable
+        camera.FieldOfView = viewSetting("Fov") or 90
+        recoilKick = recoilKick * math.exp(-dt * 8)
+        local effectivePitch = math.clamp(viewPitch + recoilKick, -89, 89)
+        local eyeHeight = pred.ducked and Config.Move.DuckEyeHeight or Config.Combat.EyeHeight
+        local eye = pred.pos + Vector3.new(0, eyeHeight, 0)
+        camera.CFrame = CFrame.new(eye) * CFrame.Angles(0, viewYaw, 0) * CFrame.Angles(math.rad(effectivePitch), 0, 0)
+
+        local size = viewSetting("CrosshairSize") or 6
+        local gap = viewSetting("CrosshairGap") or 4
+        local thickness = viewSetting("CrosshairThickness") or 2
+        local color = viewSetting("CrosshairColor") or { 1, 1, 1 }
+        if typeof(color) ~= "Color3" then
+            color = Color3.new(color[1] or 1, color[2] or 1, color[3] or 1)
+        end
+        for _, frame in pairs(crosshair) do
+            frame.BackgroundColor3 = color
+            frame.Visible = true
+        end
+        crosshair.Up.AnchorPoint = Vector2.new(0.5, 1)
+        crosshair.Up.Position = UDim2.new(0.5, 0, 0.5, -gap)
+        crosshair.Up.Size = UDim2.fromOffset(thickness, size)
+        crosshair.Down.AnchorPoint = Vector2.new(0.5, 0)
+        crosshair.Down.Position = UDim2.new(0.5, 0, 0.5, gap)
+        crosshair.Down.Size = UDim2.fromOffset(thickness, size)
+        crosshair.Left.AnchorPoint = Vector2.new(1, 0.5)
+        crosshair.Left.Position = UDim2.new(0.5, -gap, 0.5, 0)
+        crosshair.Left.Size = UDim2.fromOffset(size, thickness)
+        crosshair.Right.AnchorPoint = Vector2.new(0, 0.5)
+        crosshair.Right.Position = UDim2.new(0.5, gap, 0.5, 0)
+        crosshair.Right.Size = UDim2.fromOffset(size, thickness)
+        crosshair.Dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        crosshair.Dot.Position = UDim2.fromScale(0.5, 0.5)
+        crosshair.Dot.Size = UDim2.fromOffset(thickness, thickness)
+
+        local viewmodelOn = viewSetting("ViewmodelOn") ~= false
+        if viewmodelOn and not pred.ducked then
+            viewModel.Parent = camera
+            local sway = math.clamp(pred.vel.Magnitude * 0.004, 0, 0.08)
+            local bob = math.sin(os.clock() * 8) * sway
+            local vm = camera.CFrame * CFrame.new(0.42 + bob, -0.42 + math.abs(bob), -0.82)
+            viewParts.Grip.CFrame = vm * CFrame.new(0, -0.1, 0.18)
+            viewParts.Slide.CFrame = vm * CFrame.new(0, 0.05, -0.08)
+            viewParts.Barrel.CFrame = vm * CFrame.new(0, 0.05, -0.52)
+        else
+            viewModel.Parent = nil
+        end
+    end
+
+    if latestWorldTick <= 0 then
+        return
+    end
+    local renderTick = Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks)
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if otherPlayer ~= player and otherPlayer.Character then
+            local char = otherPlayer.Character
+            local entity = Interp.sample(worldSnapshots, otherPlayer, renderTick)
+            if entity and entity.alive and camera then
+                local position = Vector3.new(entity.x, entity.y, entity.z)
+                if (position - camera.CFrame.Position).Magnitude <= Config.View.BodyMaxDist then
+                    local model = ensureBody(char)
+                    model.Parent = bodyFolder
+                    local base = CFrame.new(position) * CFrame.Angles(0, math.rad(entity.yaw), 0)
+                    model.PrimaryPart.CFrame = base * CFrame.new(0, 2, 0)
+                    model.Torso.CFrame = base * CFrame.new(0, 2, 0)
+                    model.Head.CFrame = base * CFrame.new(0, 3.5, 0)
+                    model.LeftLeg.CFrame = base * CFrame.new(-0.5, 0.5, 0)
+                    model.RightLeg.CFrame = base * CFrame.new(0.5, 0.5, 0)
+                elseif bodyModels[char] then
+                    bodyModels[char].Parent = nil
+                end
+            elseif bodyModels[char] then
+                bodyModels[char].Parent = nil
+            end
+        end
+    end
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
+    if snap.entities then
+        local entities = {}
+        for _, entity in ipairs(snap.entities) do
+            local pos = entity.pos
+            entities[#entities + 1] = {
+                id = entity.id,
+                x = pos.x,
+                y = pos.y,
+                z = pos.z,
+                yaw = entity.yaw,
+                alive = entity.alive,
+            }
+        end
+        latestWorldTick = snap.simTick or latestWorldTick
+        Interp.push(worldSnapshots, { simTick = latestWorldTick, entities = entities })
+    end
     if snap.spawn then
         pred.pos = snap.pos
         pred.vel = snap.vel or Vector3.zero

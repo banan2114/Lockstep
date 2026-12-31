@@ -46,7 +46,8 @@ function Sim.step(state, cmd, ctx)
     end
 
     local ducked = (buttons % 4) >= 2 -- бит DUCK
-    local speed = cfg.RunSpeed * (ducked and 0.34 or 1)
+    state.ducked = ducked
+    local speed = cfg.RunSpeed * (ducked and cfg.DuckScale or 1)
 
     if state.grounded then
         -- трение
@@ -98,7 +99,7 @@ function Sim.step(state, cmd, ctx)
     local up = cfg.StepUp
     local probe = math.max(cfg.StepDown, -delta.Y + cfg.StepDown)
     local ground = ctx.trace(state.pos + Vector3.new(0, up, 0), Vector3.new(0, -(probe + up), 0))
-    if ground and ground.normal.Y >= cfg.MaxSlopeCos then
+    if ground and ground.normal.Y >= cfg.MaxSlopeCos and delta.Y <= 0 then
         state.pos = ground.position + Vector3.new(0, 0.001, 0)
         if state.vel.Y < 0 then
             state.vel = Vector3.new(state.vel.X, 0, state.vel.Z)

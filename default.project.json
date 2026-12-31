@@ -70,7 +70,8 @@
         "Motion": { "$className": "RemoteEvent" },
         "Snapshot": { "$className": "RemoteEvent" },
         "Shot": { "$className": "RemoteEvent" },
-        "HitConfirm": { "$className": "RemoteEvent" }
+        "HitConfirm": { "$className": "RemoteEvent" },
+        "shot_result": { "$className": "RemoteEvent" }
       }
     },
     "ServerScriptService": {
