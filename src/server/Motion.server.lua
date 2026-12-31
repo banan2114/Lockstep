@@ -195,6 +195,14 @@ Motion.OnServerEvent:Connect(function(player, batch)
     end
 end)
 
+local function historyTickCount(upperTick)
+    local oldestTick = combatHistory:oldest()
+    if not oldestTick then
+        return 0
+    end
+    return math.max(0, math.min(Config.Combat.MaxRewindTicks + 1, upperTick - oldestTick + 1))
+end
+
 local function processShot(player, st, cmd)
     local buttons = cmd[4] or 0
     if math.floor(buttons / Commands.BUTTON_FIRE) % 2 ~= 1 then
@@ -210,15 +218,16 @@ local function processShot(player, st, cmd)
     end
 
     local combat = Config.Combat
-    local confirmedTick = LagComp.clampTick(commandTick, st.serverTick, combat.MaxRewindTicks)
+    local confirmedTick = commandTick
     local own = combatHistory:sampleAt(player, confirmedTick)
     if not own then
         print(
             string.format(
-                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-own-history origin=na/na/na",
+                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-own-history hist=%d origin=na/na/na",
                 player.Name,
                 commandTick,
-                confirmedTick
+                confirmedTick,
+                historyTickCount(commandTick)
             )
         )
         return
@@ -229,7 +238,7 @@ local function processShot(player, st, cmd)
     local pitch = math.rad(cmd[6] or 0)
     local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
     local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
-    local result = LagComp.resolve(combatHistory, player, confirmedTick, st.serverTick, origin, direction, {
+    local result = LagComp.resolve(combatHistory, player, confirmedTick, confirmedTick, origin, direction, {
         maxTicks = combat.MaxRewindTicks,
         range = combat.Range,
         halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
@@ -264,9 +273,10 @@ local function processShot(player, st, cmd)
         target = nil
     end
 
+    local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f hist=%d%s",
             player.Name,
             target and target.Name or "-",
             commandTick,
@@ -276,7 +286,9 @@ local function processShot(player, st, cmd)
             tostring(healthAfter),
             origin.X,
             origin.Y,
-            origin.Z
+            origin.Z,
+            historyTickCount(commandTick),
+            rewindWarning
         )
     )
 end
@@ -291,6 +303,8 @@ local function applyCommand(player, st, cmd)
     if cmd[5] then
         st.yaw = math.rad(cmd[5])
     end
+    local alive = st.humanoid ~= nil and st.humanoid.Health > 0
+    combatHistory:record(player, cmd[1], st.pos, math.deg(st.yaw), alive)
 
     if st.pos.Y < -200 then -- упал с карты: на респавн, а не в бесконечность
         st.pos = Vector3.new(0, 1, 0)
@@ -346,10 +360,6 @@ RunService.Heartbeat:Connect(function(dt)
     while accumulator >= DT and steps < 8 do
         for _, st in pairs(state) do
             st.serverTick = st.serverTick + 1
-        end
-        for player, st in pairs(state) do
-            local alive = st.humanoid ~= nil and st.humanoid.Health > 0
-            combatHistory:record(player, st.serverTick, st.pos, math.deg(st.yaw), alive)
         end
         for player, st in pairs(state) do
             local r = st.pipe:tick()

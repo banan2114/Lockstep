@@ -127,5 +127,20 @@ local expiredResolve =
     LagComp.resolve(expiredHistory, "shooter", shotTick, shotTick + 40, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
 check("missing shooter history rejects rewind", expiredOwn == nil and expiredResolve.rejected == true)
 
+local commandHistory = LagComp.new(8)
+for tick = 100, 102 do
+    commandHistory:record("player", tick, vec(tick, 0, 0), 0, true)
+end
+check("clamp preserves command tick", LagComp.clampTick(101, 101, 192) == 101)
+local commandSample = commandHistory:sampleAt("player", 101)
+check(
+    "command history samples exact tick",
+    commandSample ~= nil and commandSample.tick == 101 and commandSample.pos.x == 101
+)
+local olderShot = LagComp.resolve(commandHistory, "player", 50, 50, vec(0, 0, 0), vec(0, 0, -1), {
+    maxTicks = 192,
+})
+check("shot older than command ring is rejected", olderShot ~= nil and olderShot.rejected == true)
+
 print(string.format("lagcomp: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)
