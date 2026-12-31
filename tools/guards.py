@@ -48,6 +48,7 @@ DETERMINISTIC_MODULES = (
     "src/shared/Pacer.lua",
     "src/shared/Tickbase.lua",
     "src/shared/CmdQueue.lua",
+    "src/shared/CmdPump.lua",
 )
 for f in DETERMINISTIC_MODULES:
     scan(
