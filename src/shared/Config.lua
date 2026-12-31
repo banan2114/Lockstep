@@ -49,6 +49,15 @@ Config.Combat = {
     MaxRewindTicks = 192,
 }
 
+Config.Weapon = {
+    MagSize = 30,
+    Reserve = 90,
+    ReloadTicks = 160,
+    FireCooldownTicks = 8,
+    Damage = 25,
+    HeadMultiplier = 4,
+}
+
 Config.View = {
     InterpTicks = 4,
     BodyMaxDist = 500,

@@ -10,6 +10,7 @@ Commands.BUTTON_JUMP = 1
 Commands.BUTTON_DUCK = 2
 Commands.BUTTON_FIRE = 4
 Commands.BUTTON_ALT = 8
+Commands.BUTTON_RELOAD = 16
 
 local TICK = 64
 local WINDOW = 8
@@ -148,7 +149,7 @@ function Commands.validate(batch, state)
         if pitch == nil then
             return nil, "cmd[" .. i .. "]: bad pitch"
         end
-        if type(buttons) ~= "number" or buttons ~= math.floor(buttons) or buttons < 0 or buttons > 15 then
+        if type(buttons) ~= "number" or buttons ~= math.floor(buttons) or buttons < 0 or buttons > 31 then
             return nil, "cmd[" .. i .. "]: bad buttons"
         end
         if t - last > 0 then

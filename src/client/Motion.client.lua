@@ -34,6 +34,7 @@ local pending = {}
 local history = {}
 local lastSnapshotError = 0
 local ducking = false
+local reloadPending = false
 local corr, lastRej, resync = 0, "-", 0
 local worldSnapshots = Interp.new(8)
 local latestWorldTick = 0
@@ -213,6 +214,71 @@ for index = 1, 4 do
 end
 local hitMarkerGeneration = 0
 
+local function makeHudLabel(name, size, position, anchor)
+    local label = Instance.new("TextLabel")
+    label.Name = name
+    label.Size = size
+    label.Position = position
+    label.AnchorPoint = anchor
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextStrokeTransparency = 0.35
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 20
+    label.Parent = cameraGui
+    return label
+end
+local hudHealth = makeHudLabel("Health", UDim2.fromOffset(180, 32), UDim2.new(0, 24, 1, -24), Vector2.new(0, 1))
+local hudAmmo = makeHudLabel("Ammo", UDim2.fromOffset(180, 32), UDim2.new(1, -24, 1, -24), Vector2.new(1, 1))
+local hudScore = makeHudLabel("Score", UDim2.fromOffset(240, 32), UDim2.fromScale(0.5, 0), Vector2.new(0.5, 0))
+local hudDeath = makeHudLabel("Death", UDim2.fromScale(0.5, 0.1), UDim2.fromScale(0.5, 0.45), Vector2.new(0.5, 0.5))
+hudDeath.Text = ""
+hudDeath.Visible = false
+local reloadBar = Instance.new("Frame")
+reloadBar.Name = "ReloadBar"
+reloadBar.Size = UDim2.fromOffset(180, 8)
+reloadBar.Position = UDim2.new(1, -24, 1, -66)
+reloadBar.AnchorPoint = Vector2.new(1, 1)
+reloadBar.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+reloadBar.BorderSizePixel = 0
+reloadBar.Visible = false
+reloadBar.Parent = cameraGui
+local reloadFill = Instance.new("Frame")
+reloadFill.Name = "Fill"
+reloadFill.Size = UDim2.fromScale(0, 1)
+reloadFill.BackgroundColor3 = Color3.fromRGB(255, 205, 90)
+reloadFill.BorderSizePixel = 0
+reloadFill.Parent = reloadBar
+
+local function updateHud(snapshot)
+    if snapshot.health ~= nil then
+        hudHealth.Text = string.format("HP: %d", snapshot.health)
+    end
+    if snapshot.ammo ~= nil and snapshot.reserve ~= nil then
+        hudAmmo.Text = string.format("%d / %d", snapshot.ammo, snapshot.reserve)
+    end
+    if snapshot.kills ~= nil and snapshot.deaths ~= nil then
+        hudScore.Text = string.format("K %d  /  D %d", snapshot.kills, snapshot.deaths)
+    end
+    local serverTick = snapshot.serverTick or 0
+    local reloadStart = snapshot.reloadStartTick
+    local reloadComplete = snapshot.reloadCompleteTick
+    if reloadStart and reloadComplete and reloadComplete > reloadStart and serverTick < reloadComplete then
+        reloadBar.Visible = true
+        reloadFill.Size =
+            UDim2.fromScale(math.clamp((serverTick - reloadStart) / (reloadComplete - reloadStart), 0, 1), 1)
+    else
+        reloadBar.Visible = false
+    end
+    if snapshot.alive == false then
+        local seconds = math.max(0, math.ceil(((snapshot.respawnAtTick or serverTick) - serverTick) / Config.Net.Tick))
+        hudDeath.Text = string.format("ВЫ УБИТЫ · %d", seconds)
+        hudDeath.Visible = true
+    else
+        hudDeath.Visible = false
+    end
+end
+
 local viewModel = Instance.new("Model")
 viewModel.Name = "LockstepViewmodel"
 local viewParts = {}
@@ -369,6 +435,9 @@ local function createShotEffects()
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
+    if input.KeyCode == Enum.KeyCode.R and not processed then
+        reloadPending = true
+    end
     if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
         recoilKick = recoilKick + (viewSetting("Recoil") or 0.8)
         createShotEffects()
@@ -436,12 +505,17 @@ RunService.Heartbeat:Connect(function(dt)
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
+            local commandButtons = buttons
+            if reloadPending then
+                commandButtons = commandButtons + Commands.BUTTON_RELOAD
+                reloadPending = false
+            end
             local viewTick = math.min(
                 tick,
                 math.max(0, Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks))
             )
             local cmd =
-                { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch, viewTick }
+                { tick, Commands.quantize(fwd), Commands.quantize(str), commandButtons, math.deg(yaw), pitch, viewTick }
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)
@@ -569,6 +643,7 @@ RunService.RenderStepped:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
+    updateHud(snap)
     if snap.entities then
         local entities = {}
         for _, entity in ipairs(snap.entities) do

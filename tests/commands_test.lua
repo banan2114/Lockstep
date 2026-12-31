@@ -82,8 +82,11 @@ check("10 диагонали с пропусками тиков", Commands.valid
 local nan = Commands.validate({ { 1, 0 / 0, 0, 0 } }, S(0))
 check("nan axis neutralized", nan ~= nil and nan[1][2] == 0)
 
--- кнопки: только 0..15
-check("bad buttons", Commands.validate({ { 1, 0, 0, 99 } }, S()) == nil)
+-- Кнопки используют пятибитную маску, включая ручную перезарядку.
+check("reload button bit", Commands.BUTTON_RELOAD == 16)
+check("all button bits including reload roundtrip", Commands.validate({ { 1, 0, 0, 31 } }, S()) ~= nil)
+check("buttons reject 32", Commands.validate({ { 1, 0, 0, 32 } }, S()) == nil)
+check("buttons reject negative", Commands.validate({ { 1, 0, 0, -1 } }, S()) == nil)
 check("nan buttons", Commands.validate({ { 1, 0, 0, 0 / 0 } }, S()) == nil)
 
 -- квантование

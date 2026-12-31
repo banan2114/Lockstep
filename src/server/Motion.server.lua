@@ -9,6 +9,7 @@ local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Map = require(script.Parent.Map)
 local Match = require(Core.Match)
+local Weapon = require(Core.Weapon)
 Map.create(Config)
 Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
@@ -86,6 +87,7 @@ local function sendSnapshot(player, st, snapshot)
     if st.weapon then
         snapshot.ammo = st.weapon.magazine
         snapshot.reserve = st.weapon.reserve
+        snapshot.reloadStartTick = st.weapon.reloadStartTick
         snapshot.reloadCompleteTick = st.weapon.reloadCompleteTick
     end
     if st.spawnPending then
@@ -262,12 +264,13 @@ local function processShot(player, st, cmd)
     end
 
     local commandTick = cmd[1]
-    if commandTick - st.lastFireTick < Config.Combat.FireCooldownTicks then
-        return
-    end
     if not st.root or not st.root.Parent then
         return
     end
+    if not Weapon.fire(st.weapon, commandTick, Config.Weapon) then
+        return
+    end
+    st.lastFireTick = commandTick
 
     local combat = Config.Combat
     local rawView = cmd[7] == nil and commandTick or cmd[7]
@@ -320,7 +323,32 @@ local function processShot(player, st, cmd)
     local damage = 0
     if targetState and targetState.alive and targetState.humanoid and targetState.health > 0 then
         local humanoid = targetState.humanoid
-        damage = math.min(combat.Damage, targetState.health)
+        local sample = combatHistory:sampleAt(target, rewind)
+        local headshot = false
+        if sample then
+            local bodyDistance = LagComp.rayBox(
+                origin,
+                direction,
+                combat.Range,
+                sample.pos + Vector3.new(0, combat.HitHalfY, 0),
+                sample.yaw,
+                combat.HitHalfX,
+                combat.HitHalfY,
+                combat.HitHalfZ
+            )
+            local headDistance = LagComp.rayBox(
+                origin,
+                direction,
+                combat.Range,
+                sample.pos + Vector3.new(0, combat.HeadOffset, 0),
+                sample.yaw,
+                combat.HeadHalf,
+                combat.HeadHalf,
+                combat.HeadHalf
+            )
+            headshot = headDistance ~= nil and (bodyDistance == nil or headDistance < bodyDistance)
+        end
+        damage = math.min(Weapon.damage(headshot, Config.Weapon), targetState.health)
         local killed = Match.damage(targetState, damage, st.serverTick, Config)
         humanoid.Health = targetState.health
         healthAfter = targetState.health
@@ -364,6 +392,11 @@ local function applyCommand(player, st, cmd)
         return
     end
 
+    Weapon.advance(st.weapon, cmd[1], Config.Weapon)
+    local buttons = cmd[4] or 0
+    if math.floor(buttons / Commands.BUTTON_RELOAD) % 2 == 1 then
+        Weapon.beginReload(st.weapon, cmd[1], Config.Weapon)
+    end
     Sim.step(st, cmd, { cfg = Config, trace = st.trace })
     if cmd[5] then
         st.yaw = math.rad(cmd[5])
