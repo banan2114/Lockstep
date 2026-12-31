@@ -3,7 +3,7 @@ import glob, sys
 from lupa.luajit21 import LuaRuntime
 
 bad = 0
-# Explicitly register the diagnostic stand; its own metrics never fail the suite.
+# Explicitly register the network stand so its threshold failures affect the suite.
 test_files = sorted(set(glob.glob("tests/*_test.lua") + ["tests/netsim_test.lua"]))
 for f in test_files:
     L = LuaRuntime(unpack_returned_tuples=True)

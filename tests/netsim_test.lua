@@ -77,14 +77,6 @@ local function randomUnit()
     return randomState / 2147483647
 end
 
-local function copyCommands(source)
-    local batch = {}
-    for i = 1, #source do
-        batch[i] = source[i]
-    end
-    return batch
-end
-
 for frame = 1, 600 do
     serverTick = serverTick + 1 -- continuous server clock, even when the command queue is empty
     if serverTick ~= frame then
