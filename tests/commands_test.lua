@@ -40,10 +40,44 @@ check(
     beyondWindow == nil and string.find(beyondReason, "tick too far ahead", 1, true) ~= nil
 )
 
--- клиент не может двигаться быстрее одной единицы за тик
+-- Полная осевая скорость в разных тиках допустима; два ввода в один тик отклоняются.
 check("speed hack", Commands.validate({ { 1, 1, 0, 0 }, { 2, 1, 0, 0 }, { 3, 1, 0, 0 } }, S(0)) ~= nil)
+check("speed hack duplicate tick rejected", Commands.validate({ { 1, 1, 0, 0 }, { 1, 1, 0, 0 } }, S(0)) == nil)
 local huge = { { 1, 1, 0, 0 }, { 2, 1, 0, 0 }, { 3, 1, 0, 0 }, { 4, 1, 0, 0 } }
 check("budget ok", Commands.validate(huge, S(0)) ~= nil)
+
+local diagonal10 = {}
+for i = 1, 10 do
+    diagonal10[i] = { i, 1, 1, 0 }
+end
+check("10 диагонали", Commands.validate(diagonal10, S(0, 1000)) ~= nil)
+
+-- Protocol batches remain capped at 16; validate 64 commands over consecutive batches.
+local diagonal64 = {}
+for i = 1, 64 do
+    diagonal64[i] = { i, 1, 1, 0 }
+end
+local state64 = S(0, 1000)
+local accepted64 = 0
+for first = 1, 64, 16 do
+    local batch = {}
+    for i = first, first + 15 do
+        batch[#batch + 1] = diagonal64[i]
+    end
+    local clean = Commands.validate(batch, state64)
+    if not clean then
+        break
+    end
+    accepted64 = accepted64 + #clean
+    state64.lastTick = batch[#batch][1]
+end
+check("64 диагонали", accepted64 == 64)
+
+local diagonalGaps = {}
+for i = 1, 10 do
+    diagonalGaps[i] = { i * 2, 1, 1, 0 }
+end
+check("10 диагонали с пропусками тиков", Commands.validate(diagonalGaps, S(0, 1000)) ~= nil)
 -- NaN-ось не должна проскочить
 local nan = Commands.validate({ { 1, 0 / 0, 0, 0 } }, S(0))
 check("nan axis neutralized", nan ~= nil and nan[1][2] == 0)

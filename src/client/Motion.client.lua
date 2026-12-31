@@ -73,8 +73,10 @@ ContextActionService:BindAction("Duck", function(_, inputState)
     return Enum.ContextActionResult.Pass
 end, false, Enum.KeyCode.LeftControl, Enum.KeyCode.C)
 
--- отправка пачкой: 20 Гц вместо 64, каждый тик всё равно попадает в батч
+-- команды симулируются с фиксированной частотой 64 Гц; отправка остаётся 20 Гц
 local sendAccum = 0
+local acc = 0
+local dropped = 0
 RunService.Heartbeat:Connect(function(dt)
     if not character or not root then
         return
@@ -98,11 +100,35 @@ RunService.Heartbeat:Connect(function(dt)
         buttons = buttons + Commands.BUTTON_FIRE
     end
 
-    local cmd = { tick + 1, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
-    pending[#pending + 1] = cmd
-    tick = tick + 1
+    acc = acc + dt
+    while acc >= 1 / Config.Net.Tick do
+        acc = acc - 1 / Config.Net.Tick
+        tick = tick + 1
+        local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
+        pending[#pending + 1] = cmd
+        Sim.step(pred, cmd, { cfg = Config, trace = trace })
 
-    Sim.step(pred, cmd, { cfg = Config, trace = trace })
+        while #pending > Config.Net.MaxBatch * 2 do
+            table.remove(pending, 1)
+            dropped = dropped + 1
+        end
+
+        if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
+            print(
+                string.format(
+                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d",
+                    tick,
+                    snapTick or 0,
+                    tick - (snapTick or 0),
+                    (pred.pos - (snapPos or pred.pos)).Magnitude,
+                    corr or 0,
+                    lastRej or "-",
+                    #pending,
+                    dropped
+                )
+            )
+        end
+    end
 
     sendAccum = sendAccum + dt
     if sendAccum >= 1 / 20 then
@@ -124,21 +150,6 @@ RunService.Heartbeat:Connect(function(dt)
     -- локальную копию (см. Bodies), чтобы репликация сервера не дралась с клиентом
     root.CFrame = CFrame.new(pred.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, pred.yaw, 0)
     root.AssemblyLinearVelocity = pred.vel
-
-    if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
-        print(
-            string.format(
-                "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d",
-                tick,
-                snapTick or 0,
-                tick - (snapTick or 0),
-                (pred.pos - (snapPos or pred.pos)).Magnitude,
-                corr or 0,
-                lastRej or "-",
-                #pending
-            )
-        )
-    end
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)

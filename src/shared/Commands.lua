@@ -93,8 +93,12 @@ function Commands.validate(batch, state)
             return nil, "cmd[" .. i .. "]: bad buttons"
         end
         if t - last > 0 then
-            -- бюджет пути: за каждый пропущенный тик всё равно не больше одной единицы скорости
-            budget = budget + math.sqrt(mx * mx + my * my)
+            -- бюджет пути ограничивает модуль движения одной единицей на команду
+            local mag = math.sqrt(mx * mx + my * my)
+            if mag > 1 then
+                mag = 1
+            end
+            budget = budget + mag
             if budget > n * 1.05 + 0.001 then
                 return nil, "cmd[" .. i .. "]: move budget exceeded"
             end
