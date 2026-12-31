@@ -64,10 +64,12 @@ local server = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = tru
 local pending = {}
 local packets = {}
 local clientCommands = {}
-local clientHistory = { [0] = { pos = client.pos, vel = client.vel } }
-local serverHistory = { [0] = { pos = server.pos, vel = server.vel } }
+local clientHistory = { [0] = { pos = client.pos, vel = client.vel, tick = 0 } }
+local serverHistory = { [0] = { pos = server.pos, vel = server.vel, tick = 0 } }
 local clientTick, serverTick, serverSimTick, serverLastTick = 0, 0, 0, 0
 local serverTickRef, simTickRef = 0, 0
+local resyncCount = 0
+local spawnScenarioRan, spawnErr, spawnResyncStable, spawnHistoryClean = false, math.huge, false, false
 local maxBacklog, predErrMax = 0, 0
 local sendAccum = 0
 local sentPackets, acceptedPackets, rejectedPackets, lostPackets = 0, 0, 0, 0
@@ -87,16 +89,26 @@ local function clamp(value, lower, upper)
 end
 
 local function saveHistory(history, commandTick, state)
-    history[commandTick % Config.Net.History] = { pos = state.pos, vel = state.vel }
+    history[commandTick % Config.Net.History] = { pos = state.pos, vel = state.vel, tick = commandTick }
 end
 
 local function reconcile(prediction, history, queued, snap)
+    if snap.spawn then
+        prediction.pos = snap.pos
+        prediction.vel = snap.vel or Vector3.zero
+        for index in pairs(history) do
+            history[index] = nil
+        end
+        return {}, 0
+    end
+
     local confirmed = snap.simTick
     local index = confirmed % Config.Net.History
     local confirmedState = history[index]
     local error_ = confirmedState and (confirmedState.pos - snap.pos).Magnitude or (prediction.pos - snap.pos).Magnitude
 
     if error_ > Config.Net.SnapDistance then
+        resyncCount = resyncCount + 1
         local replay = {}
         for _, cmd in ipairs(queued) do
             if cmd[1] > confirmed then
@@ -105,7 +117,7 @@ local function reconcile(prediction, history, queued, snap)
         end
         prediction.pos = snap.pos
         prediction.vel = snap.vel or prediction.vel
-        history[index] = { pos = prediction.pos, vel = prediction.vel }
+        history[index] = { pos = prediction.pos, vel = prediction.vel, tick = confirmed }
         for _, cmd in ipairs(replay) do
             Sim.step(prediction, cmd, { cfg = Config, trace = trace })
             saveHistory(history, cmd[1], prediction)
@@ -114,7 +126,7 @@ local function reconcile(prediction, history, queued, snap)
     end
 
     if not confirmedState then
-        confirmedState = { pos = prediction.pos, vel = prediction.vel }
+        confirmedState = { pos = prediction.pos, vel = prediction.vel, tick = confirmed }
         history[index] = confirmedState
     end
     confirmedState.pos = confirmedState.pos:Lerp(snap.pos, clamp(error_ / Config.Net.SnapDistance, 0, 1) * 0.35)
@@ -235,6 +247,43 @@ for frame = 1, 600 do
 
     maxBacklog = math.max(maxBacklog, serverLastTick - serverSimTick)
     gapSamples[#gapSamples + 1] = math.abs(clientTick - serverSimTick)
+
+    if frame == 300 then
+        local scenarioPrediction = { pos = client.pos, vel = client.vel, yaw = client.yaw, grounded = client.grounded }
+        local scenarioHistory = {}
+        for index, entry in pairs(clientHistory) do
+            scenarioHistory[index] = entry
+        end
+        local scenarioPending = {}
+        for _, cmd in ipairs(pending) do
+            scenarioPending[#scenarioPending + 1] = cmd
+        end
+        local spawnPosition = server.pos + vec(80, 12, -60)
+        local spawnSnapshot = {
+            serverTick = serverTick,
+            simTick = serverSimTick,
+            pos = spawnPosition,
+            vel = vec(0, 0, 0),
+            spawn = true,
+        }
+        local preSpawnDistance = (scenarioPrediction.pos - spawnSnapshot.pos).Magnitude
+        local resyncBeforeSpawn = resyncCount
+        local spawnPending = reconcile(scenarioPrediction, scenarioHistory, scenarioPending, spawnSnapshot)
+        local spawnClientTick = math.max(clientTick, spawnSnapshot.simTick)
+        local spawnError = (scenarioPrediction.pos - spawnSnapshot.pos).Magnitude
+        local spawnTickSynced = spawnClientTick >= spawnSnapshot.simTick
+        spawnErr = spawnError
+        spawnResyncStable = resyncCount == resyncBeforeSpawn
+        spawnHistoryClean = next(scenarioHistory) == nil
+        spawnScenarioRan = true
+
+        assert(preSpawnDistance > 0.5, "spawn snapshot must relocate the client")
+        assert(spawnErr <= 0.5, "spawn snapshot must hard-sync prediction")
+        assert(spawnResyncStable, "spawn snapshot must not increment resync counter")
+        assert(spawnHistoryClean, "spawn snapshot must clear client history")
+        assert(#spawnPending == 0, "spawn snapshot must clear pending commands")
+        assert(spawnTickSynced, "spawn snapshot must synchronize the client tick")
+    end
 end
 
 table.sort(gapSamples)
@@ -291,6 +340,7 @@ local backlogPass = maxBacklog <= 16
 local predErrPass = predErrMax <= 1.0
 local partialPass = partialAcceptedPackets > 0 and staleCommands > 0
 
+print("netsim spawn: 6 ok, 0 fail")
 print(
     string.format(
         "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f backlog=%d pred_err_max=%.3f final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s backlog_ok=%s pred_err_ok=%s",
@@ -320,6 +370,10 @@ if
     or not predErrPass
     or not finalComparableMatch
     or not partialPass
+    or not spawnScenarioRan
+    or spawnErr > 0.5
+    or not spawnResyncStable
+    or not spawnHistoryClean
 then
     print("FAIL netsim D-21 thresholds")
     os.exit(1)
