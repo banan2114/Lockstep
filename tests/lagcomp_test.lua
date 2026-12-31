@@ -63,16 +63,14 @@ combat:record("far", 2, vec(0, 0, -12), 0, true)
 combat:record("near", 2, vec(0, 0, -7), 0, true)
 combat:record("dead", 2, vec(0, 0, -4), 0, false)
 local options = {
-    maxTicks = 8,
     range = 30,
     halfExtents = { 1, 3, 1 },
     headOffset = 4.5,
     headHalf = 0.8,
 }
-local result = LagComp.resolve(combat, "shooter", 10, 10, vec(0, 3, 0), vec(0, 0, -1), options)
+local result = LagComp.resolve(combat, "shooter", 10, vec(0, 3, 0), vec(0, 0, -1), options)
 check("nearest live target wins", result.targetId == "near" and result.tick == 10)
-local blocked = LagComp.resolve(combat, "shooter", 10, 10, vec(0, 3, 0), vec(0, 0, -1), {
-    maxTicks = 8,
+local blocked = LagComp.resolve(combat, "shooter", 10, vec(0, 3, 0), vec(0, 0, -1), {
     range = 30,
     halfExtents = { 1, 3, 1 },
     headOffset = 4.5,
@@ -82,12 +80,11 @@ local blocked = LagComp.resolve(combat, "shooter", 10, 10, vec(0, 3, 0), vec(0, 
     end,
 })
 check("LOS wall rejects hit", blocked.targetId == nil)
-local clear = LagComp.resolve(combat, "shooter", 40, 10, vec(0, 3, 0), vec(0, 0, -1), options)
-check("future shot clamps to now", clear.tick == 10 and clear.targetId == "near")
-local rewound = LagComp.resolve(combat, "shooter", -50, 10, vec(0, 3, 0), vec(0, 0, -1), options)
-check("old shot clamps to rewind floor", rewound.tick == 2)
-local outside = LagComp.resolve(combat, "shooter", 10, 10, vec(0, 3, 0), vec(0, 0, -1), {
-    maxTicks = 8,
+local clear = LagComp.resolve(combat, "shooter", 10, vec(0, 3, 0), vec(0, 0, -1), options)
+check("resolve keeps precomputed rewind tick", clear.tick == 10 and clear.targetId == "near")
+local rewound = LagComp.resolve(combat, "shooter", 2, vec(0, 3, 0), vec(0, 0, -1), options)
+check("resolve uses precomputed old rewind tick", rewound.tick == 2 and rewound.targetId == "near")
+local outside = LagComp.resolve(combat, "shooter", 10, vec(0, 3, 0), vec(0, 0, -1), {
     range = 2,
     halfExtents = { 1, 3, 1 },
     headOffset = 4.5,
@@ -104,16 +101,15 @@ movingHistory:record("target", shotTick + 40, vec(0, 0, -10), 0, true)
 local ownAtShot = movingHistory:sampleAt("shooter", shotTick)
 local historicalOrigin = vec(ownAtShot.pos.x, ownAtShot.pos.y + 4.5, ownAtShot.pos.z)
 local rewindOptions = {
-    maxTicks = 192,
     range = 30,
     halfExtents = { 1, 3, 1 },
     headOffset = 4.5,
     headHalf = 0.8,
 }
 local historicalShot =
-    LagComp.resolve(movingHistory, "shooter", shotTick, shotTick + 40, historicalOrigin, vec(0, 0, -1), rewindOptions)
+    LagComp.resolve(movingHistory, "shooter", shotTick, historicalOrigin, vec(0, 0, -1), rewindOptions)
 local currentOriginShot =
-    LagComp.resolve(movingHistory, "shooter", shotTick, shotTick + 40, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
+    LagComp.resolve(movingHistory, "shooter", shotTick, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
 check("shooter origin rewinds and hits", historicalShot.targetId == "target" and historicalShot.tick == shotTick)
 check("current shooter origin misses historical target", currentOriginShot.targetId == nil)
 
@@ -124,7 +120,7 @@ for tick = shotTick + 37, shotTick + 40 do
 end
 local expiredOwn = expiredHistory:sampleAt("shooter", shotTick)
 local expiredResolve =
-    LagComp.resolve(expiredHistory, "shooter", shotTick, shotTick + 40, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
+    LagComp.resolve(expiredHistory, "shooter", shotTick, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
 check("missing shooter history rejects rewind", expiredOwn == nil and expiredResolve.rejected == true)
 
 local commandHistory = LagComp.new(8)
@@ -137,10 +133,35 @@ check(
     "command history samples exact tick",
     commandSample ~= nil and commandSample.tick == 101 and commandSample.pos.x == 101
 )
-local olderShot = LagComp.resolve(commandHistory, "player", 50, 50, vec(0, 0, 0), vec(0, 0, -1), {
-    maxTicks = 192,
-})
+local olderShot = LagComp.resolve(commandHistory, "player", 50, vec(0, 0, 0), vec(0, 0, -1))
 check("shot older than command ring is rejected", olderShot ~= nil and olderShot.rejected == true)
+
+local shotTickView = 200
+local viewTick = shotTickView - 5
+local viewRewind, viewClamp = LagComp.clampViewTick(viewTick, shotTickView, 13)
+check("recent viewTick stays unclamped", viewRewind == shotTickView - 5 and viewClamp == 0)
+local viewHistory = LagComp.new(32)
+viewHistory:record("shooter", viewTick, vec(0, 0, 0), 0, true)
+viewHistory:record("target", viewTick, vec(0, 0, -10), 0, true)
+viewHistory:record("shooter", shotTickView, vec(0, 0, 0), 0, true)
+viewHistory:record("target", shotTickView, vec(40, 0, -10), 0, true)
+local viewOrigin = vec(0, 4.5, 0)
+local viewOptions = {
+    range = 30,
+    halfExtents = { 1, 3, 1 },
+    headOffset = 4.5,
+    headHalf = 0.8,
+}
+local viewedHit = LagComp.resolve(viewHistory, "shooter", viewRewind, viewOrigin, vec(0, 0, -1), viewOptions)
+local currentHit = LagComp.resolve(viewHistory, "shooter", shotTickView, viewOrigin, vec(0, 0, -1), viewOptions)
+check("viewTick hit uses viewed target position", viewedHit.targetId == "target" and viewedHit.tick == viewTick)
+check("shotTick current target position misses", currentHit.targetId == nil)
+local oldViewRewind, oldViewClamp = LagComp.clampViewTick(shotTickView - 40, shotTickView, 13)
+check("old viewTick clamps to MaxUnlag floor", oldViewRewind == shotTickView - 13 and oldViewClamp == 1)
+local legacyRewind, legacyClamp = LagComp.clampViewTick(nil, shotTickView, 13)
+check("missing viewTick falls back to shotTick", legacyRewind == shotTickView and legacyClamp == 0)
+local noHistory = LagComp.resolve(viewHistory, "shooter", shotTickView - 40, viewOrigin, vec(0, 0, -1), viewOptions)
+check("precomputed rewind without history rejects", noHistory ~= nil and noHistory.rejected == true)
 
 print(string.format("lagcomp: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)

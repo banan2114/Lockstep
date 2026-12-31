@@ -218,15 +218,18 @@ local function processShot(player, st, cmd)
     end
 
     local combat = Config.Combat
-    local confirmedTick = commandTick
-    local own = combatHistory:sampleAt(player, confirmedTick)
+    local rawView = cmd[7] == nil and commandTick or cmd[7]
+    local rewind, clampFlag = LagComp.clampViewTick(cmd[7], commandTick, combat.MaxUnlagTicks)
+    local own = combatHistory:sampleAt(player, rewind)
     if not own then
         print(
             string.format(
-                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-own-history hist=%d origin=na/na/na",
+                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-history clamp=%d rawView=%d hist=%d origin=na/na/na",
                 player.Name,
                 commandTick,
-                confirmedTick,
+                rewind,
+                clampFlag,
+                rawView,
                 historyTickCount(commandTick)
             )
         )
@@ -238,8 +241,7 @@ local function processShot(player, st, cmd)
     local pitch = math.rad(cmd[6] or 0)
     local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
     local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
-    local result = LagComp.resolve(combatHistory, player, confirmedTick, confirmedTick, origin, direction, {
-        maxTicks = combat.MaxRewindTicks,
+    local result = LagComp.resolve(combatHistory, player, rewind, origin, direction, {
         range = combat.Range,
         halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
         headOffset = combat.HeadOffset,
@@ -276,7 +278,7 @@ local function processShot(player, st, cmd)
     local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f hist=%d%s",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
             player.Name,
             target and target.Name or "-",
             commandTick,
@@ -288,6 +290,8 @@ local function processShot(player, st, cmd)
             origin.Y,
             origin.Z,
             historyTickCount(commandTick),
+            clampFlag,
+            rawView,
             rewindWarning
         )
     )
