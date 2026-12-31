@@ -221,6 +221,7 @@ V.__index = function(t, key)
     end
     return V[key]
 end
+-- selene: allow(unscoped_variables, unused_variable)
 Vector3 = { new = vec, zero = vec(0, 0, 0) }
 local Sim = dofile("src/shared/Sim.lua")
 local Config = dofile("src/shared/Config.lua")
