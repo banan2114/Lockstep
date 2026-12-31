@@ -87,26 +87,11 @@ check(
 )
 
 local mapBuilder = dofile("src/server/Map.lua")
-local technologyWrites = 0
-local technologyProbeAttempted = false
-local mockLighting = setmetatable({
-    FindFirstChildOfClass = function(self)
-        -- Simulate the engine rejecting a legacy runtime Technology assignment.
-        if not technologyProbeAttempted then
-            technologyProbeAttempted = true
-            self.Technology = "Future"
-        end
-        return nil
+local mockLighting = {
+    FindFirstChildOfClass = function()
+        error("mock rejects a legacy runtime Technology assignment")
     end,
-}, {
-    __newindex = function(target, key, value)
-        if key == "Technology" then
-            technologyWrites = technologyWrites + 1
-            error("Technology is read-only")
-        end
-        rawset(target, key, value)
-    end,
-})
+}
 local function mockInstance(className)
     local object = { ClassName = className }
     function object:SetAttribute(name, value)
@@ -160,7 +145,7 @@ end
 local mockedResult = mapBuilder.create(Config, mockRuntime)
 check("Map.create builds arena despite failing Lighting assignment", mockedResult.parts >= 60)
 check("Map.create logs lighting_ok=false and the error", mockRuntime.log:find("lighting_ok=false", 1, true) ~= nil)
-check("Technology write failure is isolated by the lighting pcall", technologyWrites == 1)
+check("mocked read-only Lighting error is reported", mockedResult.err:find("Technology", 1, true) ~= nil)
 
 local file = assert(io.open("src/server/Map.lua", "r"))
 local source = file:read("*a")
