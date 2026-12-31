@@ -22,7 +22,9 @@ local player = Players.LocalPlayer
 local character, root
 local bodyOffset = 3
 local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded = false }
+print(string.format("[ls][spawn] pred=%.1f/%.1f/%.1f", pred.pos.X, pred.pos.Y, pred.pos.Z))
 local tick = 0
+local serverTickRef = 0
 local simTickRef = 0
 local pending = {}
 local history = {}
@@ -161,6 +163,30 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
+    if snap.spawn then
+        pred.pos = snap.pos
+        pred.vel = snap.vel or Vector3.zero
+        pending = {}
+        history = {}
+        local snapshotSimTick = snap.simTick or simTickRef
+        tick = math.max(tick, snapshotSimTick)
+        serverTickRef = snap.serverTick or serverTickRef
+        simTickRef = snapshotSimTick
+        lastSnapshotError = 0
+        print(
+            string.format(
+                "[ls][client][spawn] tick=%d sim=%d pos=%.1f/%.1f/%.1f",
+                tick,
+                simTickRef,
+                pred.pos.X,
+                pred.pos.Y,
+                pred.pos.Z
+            )
+        )
+        return
+    end
+
+    serverTickRef = snap.serverTick or serverTickRef
     simTickRef = snap.simTick or simTickRef
     local confirmed = snap.simTick or simTickRef
     local historyIndex = confirmed % Config.Net.History

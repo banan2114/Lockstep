@@ -45,6 +45,7 @@ local function newState()
         batches = {}, -- окно для рейт-лимита
         root = nil,
         humanoid = nil,
+        spawnPending = false,
         lastFireTick = -math.huge,
     }
 end
@@ -60,6 +61,15 @@ local function traceFor(character)
         end
         return { position = result.Position, normal = result.Normal, distance = result.Distance }
     end
+end
+
+local function sendSnapshot(player, st, snapshot)
+    snapshot.vel = st.vel
+    if st.spawnPending then
+        snapshot.spawn = true
+        st.spawnPending = false
+    end
+    Snapshot:FireClient(player, snapshot)
 end
 
 local function onCharacter(player, character)
@@ -135,6 +145,7 @@ local function onCharacter(player, character)
     st.vel = Vector3.zero
     st.grounded = false
     st.trace = traceFor(character)
+    st.spawnPending = true
 end
 
 local function rateLimited(st, now)
@@ -174,11 +185,10 @@ Motion.OnServerEvent:Connect(function(player, batch)
             st.lastRej = reason
             st.snap = (st.snap or 0) + 1
         end
-        Snapshot:FireClient(player, {
+        sendSnapshot(player, st, {
             serverTick = st.serverTick,
             simTick = st.lastApplied,
             pos = st.pos,
-            vel = st.vel,
             reject = reason,
         })
         return
@@ -326,7 +336,7 @@ local function applyCommand(player, st, cmd)
     if Config.Net.Debug and st.lastApplied % Config.Net.LogEvery == 0 then
         print(
             string.format(
-                "[ls][server][%s] tick=%d cliTick=%d q=%d acc=%d rej=%d drop=%d snap=%d lastRej=%s",
+                "[ls][server][%s] tick=%d cliTick=%d q=%d acc=%d rej=%d drop=%d snap=%d lastRej=%s y=%.2f vy=%.2f grd=%s",
                 player.Name,
                 st.lastApplied,
                 st.lastTick,
@@ -335,7 +345,10 @@ local function applyCommand(player, st, cmd)
                 st.rej or 0,
                 st.drop or 0,
                 st.snap or 0,
-                st.lastRej or "-"
+                st.lastRej or "-",
+                st.pos.Y,
+                st.vel.Y,
+                tostring(st.grounded)
             )
         )
     end
@@ -374,11 +387,10 @@ RunService.Heartbeat:Connect(function(dt)
                 if Config.Net.Debug then
                     st.snap = (st.snap or 0) + 1
                 end
-                Snapshot:FireClient(player, {
+                sendSnapshot(player, st, {
                     serverTick = st.serverTick,
                     simTick = st.lastApplied,
                     pos = st.pos,
-                    vel = st.vel,
                     grounded = st.grounded,
                 })
             end
