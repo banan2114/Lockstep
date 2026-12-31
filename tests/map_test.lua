@@ -85,9 +85,9 @@ check(
     "Future lighting is configured in Rojo, not in runtime Lua",
     projectSource:find('"Technology": "Future"', 1, true) ~= nil
 )
-local mockParts = rawget(_G, "MAP_MOCK_PARTS")
-local mockLog = rawget(_G, "MAP_MOCK_LOG")
-local mockTechnologyWrites = rawget(_G, "MAP_MOCK_TECHNOLOGY_WRITES")
+local mockParts = tonumber(os.getenv("LOCKSTEP_MAP_MOCK_PARTS") or "")
+local mockLog = os.getenv("LOCKSTEP_MAP_MOCK_LOG") or ""
+local mockTechnologyWrites = tonumber(os.getenv("LOCKSTEP_MAP_MOCK_TECHNOLOGY_WRITES") or "")
 check("mock Lighting failure still builds at least 60 parts", type(mockParts) == "number" and mockParts >= 60)
 check(
     "mock Lighting failure logs lighting_ok=false",

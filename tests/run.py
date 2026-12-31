@@ -1,5 +1,6 @@
 """Гоняет все *_test.lua в изолированных LuaJIT-рантаймах (os.exit не убивает раннер)."""
 import glob
+import os
 import sys
 from lupa.luajit21 import LuaRuntime
 
@@ -102,9 +103,9 @@ for f in test_files:
     try:
         if f == "tests/map_test.lua":
             map_parts, map_log, technology_writes = map_lighting_failure_fixture()
-            L.globals()["MAP_MOCK_PARTS"] = map_parts
-            L.globals()["MAP_MOCK_LOG"] = map_log
-            L.globals()["MAP_MOCK_TECHNOLOGY_WRITES"] = technology_writes
+            os.environ["LOCKSTEP_MAP_MOCK_PARTS"] = str(map_parts)
+            os.environ["LOCKSTEP_MAP_MOCK_LOG"] = map_log
+            os.environ["LOCKSTEP_MAP_MOCK_TECHNOLOGY_WRITES"] = str(technology_writes)
         L.globals()["SRC"] = open(f).read()
         L.execute("local fn, err = loadstring(SRC); if not fn then error(err) end; fn()")
     except Exception as e:
