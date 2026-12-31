@@ -11,6 +11,7 @@ function Weapon.new(config)
         lastShotTick = nil,
         recoilPitch = 0,
         recoilYaw = 0,
+        lastSpreadTick = nil,
     }
 end
 
@@ -23,6 +24,7 @@ function Weapon.reset(weapon, config, loaded)
     weapon.lastShotTick = nil
     weapon.recoilPitch = 0
     weapon.recoilYaw = 0
+    weapon.lastSpreadTick = nil
 end
 
 function Weapon.beginReload(weapon, tick, config)

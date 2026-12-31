@@ -10,6 +10,7 @@ local Config = require(Core.Config)
 local Map = require(script.Parent.Map)
 local Match = require(Core.Match)
 local Weapon = require(Core.Weapon)
+local Spread = require(Core.Spread)
 Map.create(Config)
 Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
@@ -89,6 +90,11 @@ local function sendSnapshot(player, st, snapshot)
         snapshot.reserve = st.weapon.reserve
         snapshot.reloadStartTick = st.weapon.reloadStartTick
         snapshot.reloadCompleteTick = st.weapon.reloadCompleteTick
+        snapshot.nextFireTick = st.weapon.nextFireTick
+        snapshot.lastShotTick = st.weapon.lastShotTick
+        snapshot.recoilPitch = st.weapon.recoilPitch
+        snapshot.recoilYaw = st.weapon.recoilYaw
+        snapshot.lastSpreadTick = st.weapon.lastSpreadTick
     end
     if st.spawnPending then
         snapshot.spawn = true
@@ -271,6 +277,14 @@ local function processShot(player, st, cmd)
         return
     end
     st.lastFireTick = commandTick
+    local horizontalSpeed = Vector3.new(st.vel.X, 0, st.vel.Z).Magnitude
+    local spreadOffset = Spread.calculate(
+        cmd[8],
+        { moving = horizontalSpeed > 0, ducked = st.ducked },
+        Config.Weapon.Spread,
+        st.weapon,
+        commandTick
+    )
 
     local combat = Config.Combat
     local rawView = cmd[7] == nil and commandTick or cmd[7]
@@ -291,9 +305,8 @@ local function processShot(player, st, cmd)
         return
     end
 
-    st.lastFireTick = commandTick
-    local yaw = math.rad(cmd[5] or 0)
-    local pitch = math.rad(cmd[6] or 0)
+    local yaw = math.rad((cmd[5] or 0) + spreadOffset.yaw)
+    local pitch = math.rad((cmd[6] or 0) + spreadOffset.pitch)
     local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
     local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
     local result = LagComp.resolve(combatHistory, player, rewind, origin, direction, {

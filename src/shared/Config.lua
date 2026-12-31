@@ -56,6 +56,12 @@ Config.Weapon = {
     FireCooldownTicks = 8,
     Damage = 25,
     HeadMultiplier = 4,
+    Spread = {
+        StandPellets = 1,
+        SpreadDegrees = { Stand = 0.6, Move = 2.4, Duck = 0.3 },
+        RecoilPitch = 0.8,
+        RecoilYaw = 0.25,
+    },
 }
 
 Config.View = {

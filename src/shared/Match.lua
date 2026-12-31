@@ -15,6 +15,7 @@ local function resetWeapon(state, config, loaded)
     weapon.lastShotTick = nil
     weapon.recoilPitch = 0
     weapon.recoilYaw = 0
+    weapon.lastSpreadTick = nil
 end
 
 function Match.new(config)
