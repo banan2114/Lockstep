@@ -2,6 +2,9 @@
   "name": "lockstep",
   "tree": {
     "$className": "DataModel",
+    "Lighting": {
+      "$properties": { "Technology": "Future" }
+    },
     "Workspace": {
       "Baseplate": {
         "$className": "Part",

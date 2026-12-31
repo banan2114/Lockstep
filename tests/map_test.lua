@@ -73,14 +73,27 @@ check(
         and map.SpawnPoints[1].Color[1] > map.SpawnPoints[1].Color[3]
         and map.SpawnPoints[2].Color[3] > map.SpawnPoints[2].Color[1]
 )
-check(
-    "future lighting and configured atmosphere",
-    map.Lighting.Technology == "Future" and map.Lighting.Atmosphere.Density == 0.3
-)
+check("configured atmosphere", map.Lighting.Atmosphere.Density == 0.3)
 check(
     "configured bloom and color grade",
     map.Lighting.Bloom.Intensity == 0.6 and map.Lighting.ColorCorrection.Contrast == 0.15
 )
+local projectFile = assert(io.open("default.project.json", "r"))
+local projectSource = projectFile:read("*a")
+projectFile:close()
+check(
+    "Future lighting is configured in Rojo, not in runtime Lua",
+    projectSource:find('"Technology": "Future"', 1, true) ~= nil
+)
+local mockParts = tonumber(os.getenv("LOCKSTEP_MAP_MOCK_PARTS") or "")
+local mockLog = os.getenv("LOCKSTEP_MAP_MOCK_LOG") or ""
+local mockTechnologyWrites = tonumber(os.getenv("LOCKSTEP_MAP_MOCK_TECHNOLOGY_WRITES") or "")
+check("mock Lighting failure still builds at least 60 parts", type(mockParts) == "number" and mockParts >= 60)
+check(
+    "mock Lighting failure logs lighting_ok=false",
+    type(mockLog) == "string" and mockLog:find("lighting_ok=false", 1, true) ~= nil
+)
+check("mock Technology write error is caught", mockTechnologyWrites == 1)
 
 local file = assert(io.open("src/server/Map.lua", "r"))
 local source = file:read("*a")
@@ -92,6 +105,17 @@ for literal in source:gmatch("%f[%d]%d+") do
     end
 end
 check("map builder has no hard-coded geometry literals", onlyTupleIndices)
-check("map builder prints actual part count", source:find("[ls][server][map] built parts=%d", 1, true) ~= nil)
+check(
+    "map builder prints status and actual part count",
+    source:find("[ls][server][map] parts=%d lighting_ok=%s err=%s", 1, true) ~= nil
+)
+check("runtime map source contains no Technology property access", source:find(".Technology", 1, true) == nil)
+check("Map.create protects its build with pcall", source:find("local buildOk, buildError = pcall", 1, true) ~= nil)
+local protectedLightingSteps = 0
+for _ in source:gmatch("attempt%(") do
+    protectedLightingSteps = protectedLightingSteps + 1
+end
+check("lighting setup has isolated protected steps", protectedLightingSteps >= 4)
+check("Map.create preserves its partial result", source:find("Map.folder = result.folder", 1, true) ~= nil)
 print(string.format("map: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)
