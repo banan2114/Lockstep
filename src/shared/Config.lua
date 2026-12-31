@@ -15,6 +15,8 @@ Config.Net = {
     SnapshotEvery = 8, -- снапшот позиции каждые N тиков
     SnapDistance = 6, -- если расхождение больше — клиент жёстко встаёт на сервер
     Quant = 32767, -- i16-квантование оси движения (как в Counterstrafe)
+    Debug = true, -- выводить диагностику в Output
+    LogEvery = 64, -- тиков между строками лога
 }
 
 Config.Move = {
