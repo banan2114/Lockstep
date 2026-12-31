@@ -35,7 +35,7 @@ function CmdQueue.new(options)
         items = nextItems
         size = nextSize
         dropped = dropped + droppedNow
-        return { accepted = accepted, dropped = droppedNow }
+        return { accepted = accepted - droppedNow, dropped = droppedNow }
     end
 
     function methods.drain(_, limit)

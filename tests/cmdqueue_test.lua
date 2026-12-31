@@ -22,6 +22,15 @@ fifo:push({ c, d })
 local fifoOut = fifo:drain(4)
 check("FIFO across two batches", fifoOut[1] == a and fifoOut[2] == b and fifoOut[3] == c and fifoOut[4] == d)
 
+local emptyPush = CmdQueue.new({ maxDepth = 4 })
+emptyPush:push({ a })
+local sizeBeforeEmptyPush = emptyPush.size
+local emptyResult = emptyPush:push({})
+check(
+    "empty push accepts and drops nothing",
+    emptyResult.accepted == 0 and emptyResult.dropped == 0 and emptyPush.size == sizeBeforeEmptyPush
+)
+
 local limited = CmdQueue.new({ maxDepth = 8 })
 local five = { command(1), command(2), command(3), command(4), command(5) }
 limited:push(five)
@@ -51,13 +60,17 @@ check(
     "overflow drops oldest and keeps last pair",
     firstPush.accepted == 2
         and firstPush.dropped == 0
-        and overflowPush.accepted == 2
+        and overflowPush.accepted == 1
         and overflowPush.dropped == 1
         and retained[1] == b
         and retained[2] == c
         and retained[3] == d
         and bounded.size == 0
         and bounded.dropped == 1
+)
+check(
+    "push result accounts for each input command",
+    firstPush.accepted + firstPush.dropped == 2 and overflowPush.accepted + overflowPush.dropped == 2
 )
 
 local cumulative = CmdQueue.new({ maxDepth = 2 })
