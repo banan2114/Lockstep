@@ -16,8 +16,6 @@ local Recoil = require(Core.Recoil)
 local View = require(Core.View)
 local Audio = require(Core.Audio)
 local Hitboxes = require(Core.Hitboxes)
-Map.create(Config)
-Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
 local CmdQueue = require(Core.CmdQueue)
 local CmdPump = require(Core.CmdPump)
@@ -27,31 +25,134 @@ local Sim = require(Core.Sim)
 local LagComp = require(Core.LagComp)
 
 local combatHistory = LagComp.new(Config.Combat.MaxRewindTicks + 1)
+local characterAutoLoadsOk = pcall(function()
+    Players.CharacterAutoLoads = false
+end)
 
-local Net = ReplicatedStorage:WaitForChild("Net")
-local Motion = Net:WaitForChild("Motion")
-local Snapshot = Net:WaitForChild("Snapshot")
-local ShotResult = Net:WaitForChild("shot_result")
-local ShotFired = Net:WaitForChild("shot_fired")
-
-local settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
-if not settingsFolder then
-    settingsFolder = Instance.new("Folder")
-    settingsFolder.Name = "Settings"
-    settingsFolder.Parent = ReplicatedStorage
+local mapResult
+local mapCallOk = pcall(function()
+    mapResult = Map.create(Config)
+end)
+local mapBuilt = mapCallOk
+    and mapResult ~= nil
+    and mapResult.folder ~= nil
+    and mapResult.parts >= 60
+    and #mapResult.spawnPoints > 0
+if mapBuilt then
+    local floorCheckOk, floorExists = pcall(function()
+        return mapResult.folder:FindFirstChild("Floor") ~= nil
+    end)
+    mapBuilt = floorCheckOk and floorExists
 end
-local settingDefaults = {
-    [Config.Audio.SettingsAttribute] = Config.Audio.AudioVolume,
-    ViewmodelScale = Config.View.ViewmodelScale,
-    ScreenShake = Config.View.ScreenShake,
-    BloodEnabled = Config.View.BloodEnabled,
-    FovSlider = Config.View.FovSlider,
-}
-for name, value in pairs(settingDefaults) do
-    if settingsFolder:GetAttribute(name) == nil then
-        settingsFolder:SetAttribute(name, value)
+local mapStatus = mapBuilt and "ok" or "fallback"
+local fallbackUsed = false
+local fallbackOk = true
+if not mapBuilt then
+    fallbackUsed = true
+    fallbackOk = pcall(function()
+        local fallbackFolder = Map.folder or workspace:FindFirstChild("LockstepFallback")
+        if not fallbackFolder then
+            fallbackFolder = Instance.new("Folder")
+            fallbackFolder.Name = "LockstepFallback"
+            fallbackFolder.Parent = workspace
+        end
+        local floorExists = (Map.folder and Map.folder:FindFirstChild("Floor"))
+            or workspace:FindFirstChild("Baseplate")
+            or workspace:FindFirstChild("Floor")
+        if not floorExists then
+            local floor = Instance.new("Part")
+            floor.Name = "LockstepFallbackFloor"
+            floor.Size = Vector3.new(
+                Config.Map.FallbackFloorSize[1],
+                Config.Map.FallbackFloorSize[2],
+                Config.Map.FallbackFloorSize[3]
+            )
+            floor.Position = Vector3.new(
+                Config.Map.FallbackFloorPosition[1],
+                Config.Map.FallbackFloorPosition[2],
+                Config.Map.FallbackFloorPosition[3]
+            )
+            floor.Anchored = true
+            floor.CanCollide = true
+            floor.Material = Enum.Material.Concrete
+            floor.Parent = fallbackFolder
+        end
+        local fallbackSpawn = Instance.new("SpawnLocation")
+        fallbackSpawn.Name = "LockstepFallbackSpawn"
+        fallbackSpawn.Size = Vector3.new(Config.Map.SpawnSize[1], Config.Map.SpawnSize[2], Config.Map.SpawnSize[3])
+        fallbackSpawn.Position = Vector3.new(
+            Config.Map.FallbackSpawnPosition[1],
+            Config.Map.FallbackSpawnPosition[2],
+            Config.Map.FallbackSpawnPosition[3]
+        )
+        fallbackSpawn.Anchored = true
+        fallbackSpawn.CanCollide = false
+        fallbackSpawn.Neutral = true
+        fallbackSpawn.Transparency = 1
+        fallbackSpawn:SetAttribute("Team", 1)
+        fallbackSpawn.Parent = fallbackFolder
+        Map.folder = fallbackFolder
+        Map.spawnPoints = { fallbackSpawn }
+        pcall(print, "[ls][server][boot] fallback_spawn=yes")
+    end)
+end
+
+local Net, Motion, Snapshot, ShotResult, ShotFired
+local settingsFolder
+local netOk = pcall(function()
+    Net = ReplicatedStorage:FindFirstChild("Net")
+    if Net and not Net:IsA("Folder") then
+        Net:Destroy()
+        Net = nil
     end
-end
+    if not Net then
+        Net = Instance.new("Folder")
+        Net.Name = "Net"
+        Net.Parent = ReplicatedStorage
+    end
+    local function ensureRemote(name)
+        local remote = Net:FindFirstChild(name)
+        if remote and not remote:IsA("RemoteEvent") then
+            remote:Destroy()
+            remote = nil
+        end
+        if not remote then
+            remote = Instance.new("RemoteEvent")
+            remote.Name = name
+            remote.Parent = Net
+        end
+        return remote
+    end
+    Motion = ensureRemote("Motion")
+    Snapshot = ensureRemote("Snapshot")
+    ShotResult = ensureRemote("shot_result")
+    ShotFired = ensureRemote("shot_fired")
+
+    settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
+    if not settingsFolder then
+        settingsFolder = Instance.new("Folder")
+        settingsFolder.Name = "Settings"
+        settingsFolder.Parent = ReplicatedStorage
+    end
+    local settingDefaults = {
+        [Config.Audio.SettingsAttribute] = Config.Audio.AudioVolume,
+        ViewmodelScale = Config.View.ViewmodelScale,
+        ScreenShake = Config.View.ScreenShake,
+        BloodEnabled = Config.View.BloodEnabled,
+        FovSlider = Config.View.FovSlider,
+    }
+    for name, value in pairs(settingDefaults) do
+        if settingsFolder:GetAttribute(name) == nil then
+            settingsFolder:SetAttribute(name, value)
+        end
+    end
+end)
+local netStatus = netOk and "ok" or "error"
+local bootOk = characterAutoLoadsOk and netOk and fallbackOk and (mapBuilt or fallbackUsed)
+local bootMapStatus = mapStatus
+pcall(function()
+    print(string.format("[ls][server][boot] map=%s net=%s ok=%s", bootMapStatus, netStatus, tostring(bootOk)))
+end)
 
 local function releaseAudioSlot(slot, generation)
     if not slot or not slot.busy or (generation and generation ~= slot.generation) then

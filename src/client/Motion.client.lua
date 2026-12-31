@@ -337,6 +337,8 @@ local function makeHudLabel(name, size, position, anchor)
     label.TextStrokeTransparency = 0.35
     label.Font = Enum.Font.GothamBold
     label.TextSize = 20
+    label.Text = ""
+    label.Visible = false
     label.Parent = cameraGui
     return label
 end
@@ -348,10 +350,8 @@ hudDeath.Text = ""
 hudDeath.Visible = false
 local hudDebug = makeHudLabel("CombatDebug", UDim2.fromOffset(360, 36), UDim2.fromOffset(18, 42), Vector2.new(0, 0))
 hudDebug.TextSize = 14
-hudDebug.Text = "F3: combat debug"
-hudDebug.Visible = false
 local debugOverlayEnabled = false
-local lastShotDebugText = "F3: combat debug"
+local lastShotDebugText = ""
 local spreadDebugEnabled = viewSetting("DebugSpread") ~= false
 local hudSpreadDebug =
     makeHudLabel("SpreadDebug", UDim2.fromOffset(440, 66), UDim2.new(1, -18, 0, 42), Vector2.new(1, 0))
@@ -389,12 +389,15 @@ local function updateHud(snapshot)
     clientWeapon.lastShotTick = snapshot.lastShotTick
     if snapshot.health ~= nil then
         hudHealth.Text = string.format("HP: %d", snapshot.health)
+        hudHealth.Visible = true
     end
     if snapshot.ammo ~= nil and snapshot.reserve ~= nil then
         hudAmmo.Text = string.format("%d / %d", snapshot.ammo, snapshot.reserve)
+        hudAmmo.Visible = true
     end
     if snapshot.kills ~= nil and snapshot.deaths ~= nil then
         hudScore.Text = string.format("K %d  /  D %d", snapshot.kills, snapshot.deaths)
+        hudScore.Visible = true
     end
     local serverTick = snapshot.serverTick or 0
     local reloadStart = snapshot.reloadStartTick
@@ -470,7 +473,11 @@ local function drawViewmodel(scale, bob, swayDegrees, recoilBack, recoilDegrees,
         appliedViewmodelScale = scale
     end
     local vm = camera.CFrame
-        * CFrame.new(0.42 * scale, -0.42 * scale, -0.82 * scale)
+        * CFrame.new(
+            Config.View.ViewmodelOffset[1] * scale,
+            Config.View.ViewmodelOffset[2] * scale,
+            Config.View.ViewmodelOffset[3] * scale
+        )
         * CFrame.Angles(math.rad(swayDegrees + recoilDegrees), 0, 0)
         * CFrame.new(0, bob * scale, recoilBack * scale)
     local function place(name, x, y, z, rx, ry, rz)
@@ -478,7 +485,7 @@ local function drawViewmodel(scale, bob, swayDegrees, recoilBack, recoilDegrees,
             * CFrame.new(x * scale, y * scale, z * scale)
             * CFrame.Angles(math.rad(rx or 0), math.rad(ry or 0), math.rad(rz or 0))
     end
-    place("Frame", 0, 0, 0)
+    place("Frame", 0, 0, -0.3)
     place("Slide", 0, 0.43, -0.05 + animation.slideZ)
     place("Barrel", 0, 0.06, -0.72, 0, 90, 0)
     place("Muzzle", 0, 0.06, -1.36, 0, 90, 0)
@@ -595,7 +602,9 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees)
     params.FilterDescendantsInstances = exclusions
     local rayResult = workspace:Raycast(origin, direction, params)
     local hitPosition = rayResult and rayResult.Position or origin + direction
-    local muzzle = viewParts.Muzzle and viewParts.Muzzle.CFrame or camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
+    local muzzle = viewParts.Muzzle and viewParts.Muzzle.CFrame
+        or camera.CFrame
+            * CFrame.new(Config.View.ViewmodelOffset[1], Config.View.ViewmodelOffset[2], Config.View.ViewmodelOffset[3])
 
     local flash = acquireEffect("flash")
     if flash then
@@ -668,8 +677,10 @@ end
 UserInputService.InputBegan:Connect(function(input, processed)
     if input.KeyCode == Enum.KeyCode.F3 and not processed then
         debugOverlayEnabled = not debugOverlayEnabled
-        hudDebug.Visible = debugOverlayEnabled
-        hudDebug.Text = lastShotDebugText
+        hudDebug.Visible = debugOverlayEnabled and lastShotDebugText ~= ""
+        if lastShotDebugText ~= "" then
+            hudDebug.Text = lastShotDebugText
+        end
     end
     if input.KeyCode == Enum.KeyCode.F4 and not processed then
         spreadDebugEnabled = not spreadDebugEnabled
@@ -698,6 +709,7 @@ ShotResult.OnClientEvent:Connect(function(result)
     )
     if debugOverlayEnabled then
         hudDebug.Text = lastShotDebugText
+        hudDebug.Visible = true
     end
     if not result.hit then
         return
