@@ -63,7 +63,8 @@ local packets = {}
 local clientCommands = {}
 local clientStatesByCommandCount = { [0] = { pos = client.pos, vel = client.vel, grounded = client.grounded, yaw = 0 } }
 local clientTick, serverTick, serverSimTick, serverLastTick = 0, 0, 0, 0
-local serverTickRef = 0
+local serverTickRef, simTickRef = 0, 0
+local maxBacklog = 0
 local sendAccum = 0
 local sentPackets, acceptedPackets, rejectedPackets, lostPackets = 0, 0, 0, 0
 local partialAcceptedPackets, staleCommands = 0, 0
@@ -83,16 +84,18 @@ for frame = 1, 600 do
         continuousClockPass = false
     end
 
-    -- Snapshots arrive every eight ticks, three ticks late, and advance the client clock forward.
-    local snapshotTick = math.max(0, serverTick - 3)
+    -- Snapshots carry both clocks. The simulated clock lags the continuous server clock under network load.
+    local snapshotServerTick = math.max(0, serverTick - 3)
+    local snapshotSimTick = math.max(0, serverSimTick - 3)
     if serverTick % Config.Net.SnapshotEvery == 0 then
-        serverTickRef = math.max(serverTickRef, snapshotTick)
-        if clientTick < snapshotTick then
-            clientTick = snapshotTick
+        serverTickRef = math.max(serverTickRef, snapshotServerTick)
+        simTickRef = snapshotSimTick
+        if clientTick < simTickRef then
+            clientTick = simTickRef
         end
     end
     local function clientStep()
-        if clientTick >= serverTickRef + Config.Net.MaxFutureTicks then
+        if clientTick >= simTickRef + Config.Net.MaxFutureTicks then
             return
         end
         clientTick = clientTick + 1
@@ -108,9 +111,7 @@ for frame = 1, 600 do
         }
     end
     clientStep()
-    if frame % 8 == 0 then
-        clientStep() -- deterministic client/server clock drift used to exercise the throttle
-    end
+    clientStep() -- deterministic faster client clock exercises the simulation-tick throttle
 
     sendAccum = sendAccum + 1 / Config.Net.Tick
     if sendAccum >= 1 / 20 then
@@ -137,7 +138,8 @@ for frame = 1, 600 do
                 packets[#packets + 1] = {
                     batch = batch,
                     sentAt = frame,
-                    dueAt = frame + 1 + math.floor(randomUnit() * 2),
+                    -- Startup network stall tests clock divergence; then use 1-2 tick latency.
+                    dueAt = frame + (frame <= 20 and 20 or 1 + math.floor(randomUnit() * 2)),
                 }
             end
         end
@@ -177,12 +179,14 @@ for frame = 1, 600 do
         end
     end
 
+    maxBacklog = math.max(maxBacklog, serverLastTick - serverSimTick)
     local result = pipeline:tick()
     for _, serverCommand in ipairs(result.commands) do
         Sim.step(server, serverCommand, { cfg = Config, trace = trace })
         serverSimTick = serverSimTick + 1
     end
 
+    maxBacklog = math.max(maxBacklog, serverLastTick - serverSimTick)
     gapSamples[#gapSamples + 1] = math.abs(clientTick - serverSimTick)
 end
 
@@ -204,26 +208,36 @@ local finalComparableMatch = comparableClient ~= nil
     and server.pos.Z == comparableClient.pos.Z
 local rejectPass = rejectPercent <= 1
 local medianPass = medianGap <= 3
+local backlogPass = maxBacklog <= 16
 local partialPass = partialAcceptedPackets > 0 and staleCommands > 0
 
 print(
     string.format(
-        "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s",
+        "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f backlog=%d final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s backlog_ok=%s",
         sentPackets,
         acceptedPackets,
         rejectedPackets,
         lostPackets,
         rejectPercent,
         medianGap,
+        maxBacklog,
         tostring(finalComparableMatch),
         partialAcceptedPackets,
         staleCommands,
         tostring(continuousClockPass),
         tostring(rejectPass),
-        tostring(medianPass)
+        tostring(medianPass),
+        tostring(backlogPass)
     )
 )
-if not continuousClockPass or not rejectPass or not medianPass or not finalComparableMatch or not partialPass then
+if
+    not continuousClockPass
+    or not rejectPass
+    or not medianPass
+    or not backlogPass
+    or not finalComparableMatch
+    or not partialPass
+then
     print("FAIL netsim D-21 thresholds")
     os.exit(1)
 else

@@ -11,7 +11,6 @@ local ContextActionService = game:GetService("ContextActionService")
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Commands = require(Core.Commands)
-local MaxFutureTicks = Config.Net.MaxFutureTicks or Commands.limits().WINDOW
 local Sim = require(Core.Sim)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
@@ -25,9 +24,10 @@ local bodyOffset = 3
 local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded = false }
 local tick = 0
 local serverTickRef = 0
+local simTickRef = 0
 local pending = {}
 local ducking = false
-local snapTick, snapPos, corr, lastRej, resync
+local snapTick, snapPos, corr, lastRej, resync = 0, nil, 0, "-", 0
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -50,13 +50,6 @@ local function onCharacter(newCharacter)
             bodyOffset = root.Size.Y / 2 + humanoid.HipHeight
         end
         pred.pos = root.Position - Vector3.new(0, bodyOffset, 0)
-    end
-    if Config.Net.Debug then
-        snapTick = 0
-        snapPos = pred.pos
-        corr = 0
-        lastRej = "-"
-        resync = 0
     end
 end
 
@@ -106,7 +99,7 @@ RunService.Heartbeat:Connect(function(dt)
     acc = acc + dt
     while acc >= 1 / Config.Net.Tick do
         acc = acc - 1 / Config.Net.Tick
-        if tick < serverTickRef + MaxFutureTicks then
+        if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
             local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
             pending[#pending + 1] = cmd
@@ -121,7 +114,7 @@ RunService.Heartbeat:Connect(function(dt)
         if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
             print(
                 string.format(
-                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d resync=%d",
+                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d resync=%d sim=%d",
                     tick,
                     snapTick or 0,
                     tick - (snapTick or 0),
@@ -130,7 +123,8 @@ RunService.Heartbeat:Connect(function(dt)
                     lastRej or "-",
                     #pending,
                     dropped,
-                    resync or 0
+                    resync or 0,
+                    simTickRef
                 )
             )
         end
@@ -159,12 +153,13 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
-    serverTickRef = math.max(serverTickRef, snap.serverTick or 0)
+    serverTickRef = snap.serverTick or serverTickRef
+    simTickRef = snap.simTick or simTickRef
 
     if snap.reject then
         -- Сервер отклонил команды: сохраняем часы, чистим pending и исправляем позицию.
         if Config.Net.Debug then
-            snapTick = snap.serverTick
+            snapTick = serverTickRef
             snapPos = snap.pos
             lastRej = snap.reject
         end
@@ -173,12 +168,12 @@ Snapshot.OnClientEvent:Connect(function(snap)
         return
     end
 
-    if tick < serverTickRef then
-        tick = serverTickRef
+    if tick < simTickRef then
+        tick = simTickRef
     end
 
     if Config.Net.Debug then
-        snapTick = snap.serverTick
+        snapTick = serverTickRef
         snapPos = snap.pos
     end
     local error_ = (pred.pos - snap.pos).Magnitude
