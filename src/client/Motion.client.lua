@@ -179,6 +179,17 @@ Snapshot.OnClientEvent:Connect(function(snap)
     end
 
     if error_ > Config.Net.SnapDistance then
+        print(
+            string.format(
+                "[ls][client][resync] tick=%d sim=%d err=%.2f atTick=%s vel=%.2f pending=%d",
+                tick,
+                simTickRef,
+                error_,
+                tostring(history[historyIndex] ~= nil),
+                (pred.vel or Vector3.zero).Magnitude,
+                #pending
+            )
+        )
         corr = corr + 1
         resync = resync + 1
 
