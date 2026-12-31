@@ -27,7 +27,7 @@ function Pipeline.new(options)
         "tickbase is required"
     )
 
-    local stats = { accepted = 0, dropped = 0, taken = 0, rejected = 0 }
+    local stats = { accepted = 0, dropped = 0, taken = 0, rejected = 0, stale = 0 }
     local methods = {}
     local readOnlyStats = setmetatable({}, {
         __index = function(_, key)
@@ -39,7 +39,27 @@ function Pipeline.new(options)
     })
 
     function methods.submit(_, batch, state)
-        local clean, reason = commands.validate(batch, state)
+        local filtered = batch
+        local stale = 0
+        if type(batch) == "table" then
+            filtered = {}
+            local lastTick = type(state) == "table" and state.lastTick or 0
+            for _, cmd in ipairs(batch) do
+                if type(cmd) == "table" and type(cmd[1]) == "number" and cmd[1] <= lastTick then
+                    stale = stale + 1
+                else
+                    filtered[#filtered + 1] = cmd
+                end
+            end
+        end
+        stats.stale = stats.stale + stale
+
+        if stale > 0 and #filtered == 0 then
+            stats.rejected = stats.rejected + 1
+            return nil, "batch: all stale"
+        end
+
+        local clean, reason = commands.validate(filtered, state)
         if not clean then
             stats.rejected = stats.rejected + 1
             return nil, reason
@@ -48,6 +68,7 @@ function Pipeline.new(options)
         local result = pump:onBatch(clean)
         stats.accepted = stats.accepted + result.accepted
         stats.dropped = stats.dropped + result.dropped
+        result.stale = stale
         return result
     end
 

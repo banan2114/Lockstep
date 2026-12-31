@@ -24,6 +24,7 @@ local character, root
 local bodyOffset = 3
 local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded = false }
 local tick = 0
+local serverTickRef = 0
 local pending = {}
 local ducking = false
 local snapTick, snapPos, corr, lastRej, resync
@@ -105,14 +106,16 @@ RunService.Heartbeat:Connect(function(dt)
     acc = acc + dt
     while acc >= 1 / Config.Net.Tick do
         acc = acc - 1 / Config.Net.Tick
-        tick = tick + 1
-        local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
-        pending[#pending + 1] = cmd
-        Sim.step(pred, cmd, { cfg = Config, trace = trace })
+        if tick < serverTickRef + MaxFutureTicks then
+            tick = tick + 1
+            local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
+            pending[#pending + 1] = cmd
+            Sim.step(pred, cmd, { cfg = Config, trace = trace })
 
-        while #pending > Config.Net.MaxBatch * 2 do
-            table.remove(pending, 1)
-            dropped = dropped + 1
+            while #pending > Config.Net.MaxBatch * 2 do
+                table.remove(pending, 1)
+                dropped = dropped + 1
+            end
         end
 
         if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
@@ -156,34 +159,26 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
-    local gap = tick - snap.tick
-    if gap > MaxFutureTicks * 2 then
-        pred.pos = snap.pos
-        pred.vel = snap.vel or pred.vel
-        pred.yaw = pred.yaw
-        tick = snap.tick
-        pending = {}
-        if Config.Net.Debug then
-            resync = (resync or 0) + 1
-        end
-    end
+    serverTickRef = math.max(serverTickRef, snap.serverTick or 0)
 
     if snap.reject then
-        -- сервер не принял батч: синхронизируемся и чистим очередь
+        -- Сервер отклонил команды: сохраняем часы, чистим pending и исправляем позицию.
         if Config.Net.Debug then
-            snapTick = snap.tick
+            snapTick = snap.serverTick
             snapPos = snap.pos
             lastRej = snap.reject
         end
         pred.pos = snap.pos
-        pred.vel = snap.vel or Vector3.zero
         pending = {}
-        tick = math.max(tick, snap.tick)
         return
     end
 
+    if tick < serverTickRef then
+        tick = serverTickRef
+    end
+
     if Config.Net.Debug then
-        snapTick = snap.tick
+        snapTick = snap.serverTick
         snapPos = snap.pos
     end
     local error_ = (pred.pos - snap.pos).Magnitude
@@ -193,7 +188,6 @@ Snapshot.OnClientEvent:Connect(function(snap)
         end
         pred.pos = snap.pos
         pred.vel = snap.vel or pred.vel
-        tick = math.max(tick, snap.tick)
         pending = {}
     else
         -- мягкая коррекция: подтягиваем предсказание к истине, не дёргая камеру
