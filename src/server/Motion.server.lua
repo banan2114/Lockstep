@@ -4,6 +4,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
@@ -13,6 +14,7 @@ local Weapon = require(Core.Weapon)
 local Spread = require(Core.Spread)
 local Recoil = require(Core.Recoil)
 local View = require(Core.View)
+local Audio = require(Core.Audio)
 local Hitboxes = require(Core.Hitboxes)
 Map.create(Config)
 Players.CharacterAutoLoads = false
@@ -30,6 +32,83 @@ local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
 local ShotResult = Net:WaitForChild("shot_result")
+local ShotFired = Net:WaitForChild("shot_fired")
+
+local settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
+if not settingsFolder then
+    settingsFolder = Instance.new("Folder")
+    settingsFolder.Name = "Settings"
+    settingsFolder.Parent = ReplicatedStorage
+end
+local settingDefaults = {
+    [Config.Audio.SettingsAttribute] = Config.Audio.AudioVolume,
+    ViewmodelScale = Config.View.ViewmodelScale,
+    ScreenShake = Config.View.ScreenShake,
+    BloodEnabled = Config.View.BloodEnabled,
+    FovSlider = Config.View.FovSlider,
+}
+for name, value in pairs(settingDefaults) do
+    if settingsFolder:GetAttribute(name) == nil then
+        settingsFolder:SetAttribute(name, value)
+    end
+end
+
+local function releaseAudioSlot(slot, generation)
+    if not slot or not slot.busy or (generation and generation ~= slot.generation) then
+        return
+    end
+    slot.sound:Stop()
+    slot.sound.Parent = SoundService
+    slot.carrier.Parent = nil
+    Audio.release(slot)
+end
+
+local function createAudioSlot(name, definition)
+    local carrier = Instance.new("Part")
+    carrier.Name = "LockstepWorldAudio_" .. name
+    carrier.Size = Vector3.new(Config.Audio.CarrierSize[1], Config.Audio.CarrierSize[2], Config.Audio.CarrierSize[3])
+    carrier.Anchored = true
+    carrier.CanCollide = false
+    carrier.CanQuery = false
+    carrier.CanTouch = false
+    carrier.Transparency = 1
+
+    local sound = Instance.new("Sound")
+    sound.Name = name
+    sound.SoundId = definition.id
+    sound.RollOffMode = Enum.RollOffMode[Config.Audio.RollOffMode]
+    sound.RollOffMaxDistance = Config.Audio.MaxDistance
+    sound.Parent = SoundService
+    local slot = { sound = sound, carrier = carrier, generation = 0 }
+    sound.Ended:Connect(function()
+        releaseAudioSlot(slot)
+    end)
+    return slot
+end
+
+local audioPool = Audio.newPool(Config.Audio, Config.Audio.PoolSize, createAudioSlot)
+local function playWorldSound(name, position)
+    local slot = Audio.acquire(audioPool, name)
+    if not slot then
+        return false
+    end
+    slot.generation = slot.generation + 1
+    local generation = slot.generation
+    slot.sound.Volume = Audio.volume(
+        slot.definition,
+        Config.Audio.MasterVolume,
+        settingsFolder:GetAttribute(Config.Audio.SettingsAttribute) or Config.Audio.AudioVolume
+    )
+    slot.sound.PlaybackSpeed = Audio.pitch(slot.definition)
+    slot.carrier.CFrame = CFrame.new(position)
+    slot.carrier.Parent = workspace
+    slot.sound.Parent = slot.carrier
+    slot.sound:Play()
+    task.delay(Config.Audio.MaxLifetime, function()
+        releaseAudioSlot(slot, generation)
+    end)
+    return true
+end
 
 local DT = 1 / Config.Net.Tick
 
@@ -305,6 +384,12 @@ local function processShot(player, st, cmd)
     local direction = Vector3.new(unitDirection.x, unitDirection.y, unitDirection.z)
 
     local combat = Config.Combat
+    local shotPosition = st.pos + Vector3.new(0, combat.EyeHeight, 0)
+    for otherPlayer in pairs(state) do
+        if otherPlayer ~= player then
+            ShotFired:FireClient(otherPlayer, player, shotPosition, cmd[8])
+        end
+    end
     local rawView = cmd[7] == nil and commandTick or cmd[7]
     local rewind, clampFlag = LagComp.clampViewTick(cmd[7], commandTick, combat.MaxUnlagTicks)
     local badRewind = rewind > commandTick or commandTick - rewind > combat.MaxUnlagTicks
@@ -381,6 +466,8 @@ local function processShot(player, st, cmd)
         healthAfter = targetState.health
         if killed then
             Match.awardKill(st)
+            playWorldSound("Death", targetState.pos)
+            playWorldSound("Bodyfall", targetState.pos)
             print(
                 string.format("[ls][server][kill] killer=%s victim=%s tick=%d", player.Name, target.Name, commandTick)
             )

@@ -1,4 +1,5 @@
 local Config = dofile("src/shared/Config.lua")
+local map = Config.Map
 local pass, fail = 0, 0
 local function check(name, condition)
     if condition then
@@ -8,31 +9,77 @@ local function check(name, condition)
         print("  FAIL " .. name)
     end
 end
-local map = Config.Map
+local byName = {}
+for _, item in ipairs(map.Parts) do
+    byName[item.Name] = item
+end
 check("arena enabled", map.Enabled == true)
-check("half size config", map.HalfSize == 200)
-check("floor is 400 square", map.Floor.Size[1] == 400 and map.Floor.Size[3] == 400)
-check("floor top at zero", map.Floor.Position[2] + map.Floor.Size[2] / 2 == 0)
-check("four walls", #map.Walls == 4)
-check("walls height configured", map.Walls[1].Size[2] == 40 and map.Walls[4].Size[2] == 40)
-check("eight configured cover boxes", #map.Covers[1].Positions + #map.Covers[2].Positions == 8)
+check("arena floor is 260 square", map.Floor.Size[1] == 260 and map.Floor.Size[3] == 260)
+check("floor top is zero", map.Floor.Position[2] + map.Floor.Size[2] / 2 == 0)
+check("at least 60 configured arena parts", #map.Parts + #map.SpawnPoints >= 60)
+local allDimensionsConfigured = true
+for _, item in ipairs(map.Parts) do
+    allDimensionsConfigured = allDimensionsConfigured
+        and #item.Size == 3
+        and #item.Position == 3
+        and item.Material ~= nil
+        and item.Color ~= nil
+end
+check("all arena geometry has config dimensions and material", allDimensionsConfigured)
 check(
-    "large cover dimensions",
-    map.Covers[1].Size[1] == 20 and map.Covers[1].Size[2] == 10 and map.Covers[1].Size[3] == 20
+    "central building roof has configured 60 by 60 footprint",
+    byName.BuildingRoof.Size[1] == 60 and byName.BuildingRoof.Size[3] == 60
 )
 check(
-    "small cover dimensions",
-    map.Covers[2].Size[1] == 30 and map.Covers[2].Size[2] == 8 and map.Covers[2].Size[3] == 6
+    "building has four passage lintels",
+    byName.NorthPassageLintel ~= nil
+        and byName.SouthPassageLintel ~= nil
+        and byName.WestPassageLintel ~= nil
+        and byName.EastPassageLintel ~= nil
 )
-check("large covers symmetric", map.Covers[1].Positions[1][1] == -map.Covers[1].Positions[2][1])
-check("small covers symmetric", map.Covers[2].Positions[1][1] == -map.Covers[2].Positions[2][1])
+local ramps, accents, barrels, pillars, crates = 0, 0, 0, 0, 0
+for _, item in ipairs(map.Parts) do
+    if string.sub(item.Name, 1, 4) == "Ramp" and item.Shape == "WedgePart" then
+        ramps = ramps + 1
+    elseif string.sub(item.Name, 1, 10) == "RampAccent" then
+        accents = accents + 1
+    elseif string.sub(item.Name, 1, 6) == "Barrel" then
+        barrels = barrels + 1
+        check("barrel uses metal", item.Material == "Metal")
+    elseif string.sub(item.Name, 1, 6) == "Pillar" then
+        pillars = pillars + 1
+    elseif string.sub(item.Name, 1, 10) == "CoverCrate" then
+        crates = crates + 1
+    end
+end
+check("four concrete ramps", ramps == 4)
+check("eight neon ramp edge accents", accents == 8)
+check("six metal barrels", barrels == 6)
+check("four columns", pillars == 4)
+check("eight configured cover crates", crates == 8)
 check(
-    "opposite team spawn points",
-    #map.SpawnPoints == 2 and map.SpawnPoints[1].Team == 1 and map.SpawnPoints[2].Team == 2
+    "two catwalk decks and four rails",
+    byName.CatwalkWestDeck ~= nil
+        and byName.CatwalkEastDeck ~= nil
+        and byName.CatwalkWestRailFront ~= nil
+        and byName.CatwalkWestRailBack ~= nil
+        and byName.CatwalkEastRailFront ~= nil
+        and byName.CatwalkEastRailBack ~= nil
 )
 check(
-    "four one-stud stairs configured",
-    #map.Stairs.Positions == 4 and map.Stairs.Positions[4][2] - map.Stairs.Positions[3][2] == 1
+    "two opposite colored team spawns",
+    #map.SpawnPoints == 2
+        and map.SpawnPoints[1].Team ~= map.SpawnPoints[2].Team
+        and map.SpawnPoints[1].Color[1] > map.SpawnPoints[1].Color[3]
+        and map.SpawnPoints[2].Color[3] > map.SpawnPoints[2].Color[1]
+)
+check(
+    "future lighting and configured atmosphere",
+    map.Lighting.Technology == "Future" and map.Lighting.Atmosphere.Density == 0.3
+)
+check(
+    "configured bloom and color grade",
+    map.Lighting.Bloom.Intensity == 0.6 and map.Lighting.ColorCorrection.Contrast == 0.15
 )
 
 local file = assert(io.open("src/server/Map.lua", "r"))
@@ -40,12 +87,11 @@ local source = file:read("*a")
 file:close()
 local onlyTupleIndices = true
 for literal in source:gmatch("%f[%d]%d+") do
-    local value = tonumber(literal)
-    if value > 3 then
+    if tonumber(literal) > 3 then
         onlyTupleIndices = false
     end
 end
-check("map geometry has no numeric literals outside tuple indices", onlyTupleIndices)
-
+check("map builder has no hard-coded geometry literals", onlyTupleIndices)
+check("map builder prints actual part count", source:find("[ls][server][map] built parts=%d", 1, true) ~= nil)
 print(string.format("map: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)
