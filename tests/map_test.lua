@@ -85,6 +85,15 @@ check(
     "Future lighting is configured in Rojo, not in runtime Lua",
     projectSource:find('"Technology": "Future"', 1, true) ~= nil
 )
+local mockParts = rawget(_G, "MAP_MOCK_PARTS")
+local mockLog = rawget(_G, "MAP_MOCK_LOG")
+local mockTechnologyWrites = rawget(_G, "MAP_MOCK_TECHNOLOGY_WRITES")
+check("mock Lighting failure still builds at least 60 parts", type(mockParts) == "number" and mockParts >= 60)
+check(
+    "mock Lighting failure logs lighting_ok=false",
+    type(mockLog) == "string" and mockLog:find("lighting_ok=false", 1, true) ~= nil
+)
+check("mock Technology write error is caught", mockTechnologyWrites == 1)
 
 local file = assert(io.open("src/server/Map.lua", "r"))
 local source = file:read("*a")
