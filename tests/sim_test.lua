@@ -96,5 +96,51 @@ for i = 1, 128 do
 end
 check("friction stops idle", (vec(idle.vel.X, 0, idle.vel.Z)).Magnitude < 1)
 
+local floorY = 0
+local function robloxTrace(origin, dir)
+    local endY = origin.Y + dir.Y
+    if dir.Y < 0 and origin.Y > floorY and endY <= floorY then
+        return { position = vec(origin.X, floorY, origin.Z), normal = vec(0, 1, 0), distance = origin.Y - floorY }
+    end
+    return nil
+end
+check("floor ray starting inside geometry misses", robloxTrace(vec(0, -0.01, 0), vec(0, -1, 0)) == nil)
+check("floor ray from above that crosses hits", robloxTrace(vec(0, 0.5, 0), vec(0, -1, 0)) ~= nil)
+
+local surface = { pos = vec(0, 1, 0), vel = vec(0, -52, 0), yaw = 0, grounded = false }
+for i = 1, 5 do
+    Sim.step(surface, { i, 0, 0, 0, 0 }, { cfg = Config, trace = robloxTrace })
+    if surface.grounded then
+        break
+    end
+end
+check(
+    "feet on surface ground within five steps",
+    surface.grounded and surface.pos.Y >= 0 and surface.pos.Y < 0.01,
+    surface.pos.Y
+)
+
+local falling = { pos = vec(0, 50, 0), vel = vec(0, 0, 0), yaw = 0, grounded = false }
+for i = 1, 100 do
+    Sim.step(falling, { i, 0, 0, 0, 0 }, { cfg = Config, trace = robloxTrace })
+    if falling.grounded then
+        break
+    end
+end
+check(
+    "fall from height lands on floor",
+    falling.grounded and falling.pos.Y >= 0 and falling.pos.Y < 0.01,
+    falling.pos.Y
+)
+
+local stableGround = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+for i = 1, 10 do
+    Sim.step(stableGround, { i, 0, 0, 0, 0 }, { cfg = Config, trace = robloxTrace })
+end
+check(
+    "standing grounded does not drift down",
+    stableGround.grounded and stableGround.pos.Y >= 0 and stableGround.pos.Y < 0.01
+)
+
 print(string.format("sim: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)

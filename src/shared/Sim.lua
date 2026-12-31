@@ -95,8 +95,9 @@ function Sim.step(state, cmd, ctx)
     state.pos = Vector3.new(state.pos.X, state.pos.Y + delta.Y, state.pos.Z)
 
     -- вертикаль: пол ищем вниз, включая допуск на ступеньку
+    local up = cfg.StepUp
     local probe = math.max(cfg.StepDown, -delta.Y + cfg.StepDown)
-    local ground = ctx.trace(state.pos, Vector3.new(0, -probe, 0))
+    local ground = ctx.trace(state.pos + Vector3.new(0, up, 0), Vector3.new(0, -(probe + up), 0))
     if ground and ground.normal.Y >= cfg.MaxSlopeCos then
         state.pos = ground.position + Vector3.new(0, 0.001, 0)
         if state.vel.Y < 0 then
