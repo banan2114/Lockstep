@@ -33,6 +33,18 @@ Config.Move = {
     MaxSlopeCos = 0.7, -- cos угла проходимого склона
 }
 
+Config.Combat = {
+    Range = 300,
+    HitHalfX = 1.5,
+    HitHalfY = 3,
+    HitHalfZ = 1.5,
+    HeadOffset = 4.5,
+    HeadHalf = 0.8,
+    Damage = 25,
+    FireCooldownTicks = 8,
+    MaxRewindTicks = 192,
+}
+
 Config.Match = {
     RoundTime = 115,
     FreezeTime = 5,

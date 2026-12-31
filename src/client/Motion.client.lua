@@ -87,6 +87,7 @@ RunService.Heartbeat:Connect(function(dt)
     -- yaw берём с камеры: в FPS смотреть должен клиент, а движение считает сервер
     local look = workspace.CurrentCamera.CFrame.LookVector
     local yaw = math.atan2(-look.X, -look.Z)
+    local pitch = math.deg(math.asin(math.clamp(look.Y, -1, 1)))
     pred.yaw = yaw
 
     local fwd = axis(Enum.KeyCode.W, Enum.KeyCode.S)
@@ -107,7 +108,7 @@ RunService.Heartbeat:Connect(function(dt)
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
-            local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
+            local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch }
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)

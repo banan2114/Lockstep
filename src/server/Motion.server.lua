@@ -13,6 +13,9 @@ local CmdPump = require(Core.CmdPump)
 local Tickbase = require(Core.Tickbase)
 local Pipeline = require(Core.Pipeline)
 local Sim = require(Core.Sim)
+local LagComp = require(Core.LagComp)
+
+local combatHistory = LagComp.new(Config.Combat.MaxRewindTicks + 1)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
@@ -41,6 +44,8 @@ local function newState()
         held = { 0, 0, 0, 0 },
         batches = {}, -- окно для рейт-лимита
         root = nil,
+        humanoid = nil,
+        lastFireTick = -math.huge,
     }
 end
 
@@ -125,6 +130,7 @@ local function onCharacter(player, character)
     end
 
     st.root = hrp
+    st.humanoid = humanoid
     st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
     st.vel = Vector3.zero
     st.grounded = false
@@ -189,6 +195,75 @@ Motion.OnServerEvent:Connect(function(player, batch)
     end
 end)
 
+local function processShot(player, st, cmd)
+    local buttons = cmd[4] or 0
+    if math.floor(buttons / Commands.BUTTON_FIRE) % 2 ~= 1 then
+        return
+    end
+
+    local commandTick = cmd[1]
+    if commandTick - st.lastFireTick < Config.Combat.FireCooldownTicks then
+        return
+    end
+    st.lastFireTick = commandTick
+    if not st.root or not st.root.Parent then
+        return
+    end
+
+    local yaw = math.rad(cmd[5] or 0)
+    local pitch = math.rad(cmd[6] or 0)
+    local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
+    local origin = st.root.Position + Vector3.new(0, 1.5, 0)
+    local combat = Config.Combat
+    local result = LagComp.resolve(combatHistory, player, commandTick, st.serverTick, origin, direction, {
+        maxTicks = combat.MaxRewindTicks,
+        range = combat.Range,
+        halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
+        headOffset = combat.HeadOffset,
+        headHalf = combat.HeadHalf,
+        los = function(rayOrigin, hitPoint)
+            local exclusions = {}
+            for otherPlayer in pairs(state) do
+                if otherPlayer.Character then
+                    exclusions[#exclusions + 1] = otherPlayer.Character
+                end
+            end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = exclusions
+            local ray = hitPoint - rayOrigin
+            local obstruction = workspace:Raycast(rayOrigin, ray, params)
+            return obstruction ~= nil and obstruction.Distance + 0.05 < ray.Magnitude
+        end,
+    })
+
+    local target = result.targetId
+    local targetState = target and state[target]
+    local healthAfter = "-"
+    local damage = 0
+    if targetState and targetState.humanoid and targetState.humanoid.Health > 0 then
+        local humanoid = targetState.humanoid
+        damage = math.min(combat.Damage, humanoid.Health)
+        humanoid.Health = math.max(0, humanoid.Health - combat.Damage)
+        healthAfter = humanoid.Health
+    else
+        target = nil
+    end
+
+    print(
+        string.format(
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s",
+            player.Name,
+            target and target.Name or "-",
+            commandTick,
+            result.tick,
+            result.dist or -1,
+            damage,
+            tostring(healthAfter)
+        )
+    )
+end
+
 local function applyCommand(player, st, cmd)
     st.held = cmd
     if not st.trace then
@@ -210,6 +285,8 @@ local function applyCommand(player, st, cmd)
     if st.root and st.root.Parent then
         st.root.CFrame = CFrame.new(st.pos + Vector3.new(0, st.bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
     end
+
+    processShot(player, st, cmd)
 
     if Config.Net.Debug and st.lastApplied % Config.Net.LogEvery == 0 then
         print(
@@ -240,6 +317,7 @@ Players.PlayerAdded:Connect(function(player)
 end)
 
 Players.PlayerRemoving:Connect(function(player)
+    combatHistory:drop(player)
     state[player] = nil
 end)
 
@@ -249,8 +327,14 @@ RunService.Heartbeat:Connect(function(dt)
     accumulator = accumulator + math.min(dt, 0.25)
     local steps = 0
     while accumulator >= DT and steps < 8 do
-        for player, st in pairs(state) do
+        for _, st in pairs(state) do
             st.serverTick = st.serverTick + 1
+        end
+        for player, st in pairs(state) do
+            local alive = st.humanoid ~= nil and st.humanoid.Health > 0
+            combatHistory:record(player, st.serverTick, st.pos, math.deg(st.yaw), alive)
+        end
+        for player, st in pairs(state) do
             local r = st.pipe:tick()
             for _, cmd in ipairs(r.commands) do
                 applyCommand(player, st, cmd)
