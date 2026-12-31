@@ -1,6 +1,6 @@
 -- Протокол ввода. Клиент присылает только намерение, никогда — позицию.
--- Команда: { tick, forward, strafe, buttons, yaw }
---   forward/strafe квантованы в [-1,1], yaw в градусах с шагом 0.01 (как i16 в Counterstrafe)
+-- Команда: { tick, qfwd, qside, buttons, yaw, pitch }
+--   qfwd/qside квантованы в [-1,1], углы хранятся в градусах с шагом 0.01
 -- buttons: битовая маска 1=jump 2=duck 4=fire 8=alt
 -- Файл намеренно на чистом Lua 5.1: его можно гонять в тестах без Roblox.
 
@@ -32,6 +32,47 @@ function Commands.quantize(v)
         return 0
     end -- убираем -0
     return q
+end
+
+local YAW_MIN, YAW_MAX = -180, 180
+local PITCH_MIN, PITCH_MAX = -89, 89
+local ANGLE_QUANT = 100
+
+local function quantizeAngle(value, minimum, maximum)
+    if type(value) ~= "number" or value ~= value then
+        return nil
+    end
+    if value < minimum then
+        value = minimum
+    elseif value > maximum then
+        value = maximum
+    end
+    return math.floor(value * ANGLE_QUANT + 0.5) / ANGLE_QUANT
+end
+
+function Commands.build(tick, qfwd, qside, buttons, yaw, pitch)
+    return {
+        tick,
+        Commands.quantize(qfwd),
+        Commands.quantize(qside),
+        buttons or 0,
+        quantizeAngle(yaw or 0, YAW_MIN, YAW_MAX) or 0,
+        quantizeAngle(pitch or 0, PITCH_MIN, PITCH_MAX) or 0,
+    }
+end
+
+function Commands.parse(command)
+    if type(command) ~= "table" then
+        return nil, "cmd: not a table"
+    end
+    return {
+        tick = command[1],
+        qfwd = command[2],
+        qside = command[3],
+        buttons = command[4],
+        yaw = command[5] or 0,
+        pitch = command[6] or 0,
+    }
 end
 
 -- Возвращает нормализованный батч или nil + причина отказа.
@@ -76,18 +117,13 @@ function Commands.validate(batch, state)
         local mx = Commands.quantize(c[2])
         local my = Commands.quantize(c[3])
         local buttons = c[4]
-        local yaw = c[5]
+        local yaw = quantizeAngle(c[5] or 0, YAW_MIN, YAW_MAX)
         if yaw == nil then
-            yaw = 0
-        end
-        if type(yaw) ~= "number" or yaw ~= yaw then
             return nil, "cmd[" .. i .. "]: bad yaw"
         end
-        yaw = math.floor(yaw * 100 + 0.5) / 100
-        if yaw > 180 then
-            yaw = 180
-        elseif yaw < -180 then
-            yaw = -180
+        local pitch = quantizeAngle(c[6] or 0, PITCH_MIN, PITCH_MAX)
+        if pitch == nil then
+            return nil, "cmd[" .. i .. "]: bad pitch"
         end
         if type(buttons) ~= "number" or buttons ~= math.floor(buttons) or buttons < 0 or buttons > 15 then
             return nil, "cmd[" .. i .. "]: bad buttons"
@@ -105,14 +141,26 @@ function Commands.validate(batch, state)
         end
 
         last = t
-        out[i] = { t, mx, my, buttons, yaw }
+        out[i] = { t, mx, my, buttons, yaw, pitch }
     end
 
     return out
 end
 
 function Commands.limits()
-    return { TICK = TICK, WINDOW = WINDOW, MAX_BATCH = MAX_BATCH, HISTORY = HISTORY, MAX_GAP = MAX_GAP }
+    return {
+        TICK = TICK,
+        WINDOW = WINDOW,
+        MAX_BATCH = MAX_BATCH,
+        HISTORY = HISTORY,
+        MAX_GAP = MAX_GAP,
+        YAW_MIN = YAW_MIN,
+        YAW_MAX = YAW_MAX,
+        PITCH_MIN = PITCH_MIN,
+        PITCH_MAX = PITCH_MAX,
+        ANGLE_QUANT = ANGLE_QUANT,
+        FIELDS = 6,
+    }
 end
 
 return Commands

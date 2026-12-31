@@ -90,5 +90,18 @@ check("nan buttons", Commands.validate({ { 1, 0, 0, 0 / 0 } }, S()) == nil)
 check("quant clamp", Commands.quantize(5) == 1 and Commands.quantize(-5) == -1)
 check("quant -0", Commands.quantize(-0.0000001) == 0)
 
+local pitchValues = { -89, -45, 0, 45, 89 }
+for _, pitch in ipairs(pitchValues) do
+    local parsed = Commands.parse(Commands.build(1, 0, 0, 0, 12.345, pitch))
+    check("pitch roundtrip " .. tostring(pitch), parsed ~= nil and math.abs(parsed.pitch - pitch) <= 1)
+end
+local pitchLimits = Commands.limits()
+local pitchClamped = Commands.validate({ { 1, 0, 0, 0, 0, 120 } }, S(0))
+check(
+    "pitch range is exposed and clamped",
+    pitchLimits.PITCH_MIN == -89 and pitchLimits.PITCH_MAX == 89 and pitchClamped ~= nil and pitchClamped[1][6] == 89
+)
+check("parsed fields include pitch", Commands.parse({ 1, 0, 0, 0, 0, -30 }).pitch == -30)
+
 print(string.format("commands: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)
