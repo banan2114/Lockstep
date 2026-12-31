@@ -8,6 +8,10 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Commands = require(Core.Commands)
+local CmdQueue = require(Core.CmdQueue)
+local CmdPump = require(Core.CmdPump)
+local Tickbase = require(Core.Tickbase)
+local Pipeline = require(Core.Pipeline)
 local Sim = require(Core.Sim)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
@@ -15,17 +19,22 @@ local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
 
 local DT = 1 / Config.Net.Tick
-local MAX_QUEUE = Commands.limits().HISTORY
 
 local state = {} -- [player] = состояние симуляции + бухгалтерия сети
 
 local function newState()
+    local queue = CmdQueue.new({ maxDepth = 64 })
+    local tickbase = Tickbase.new({ maxAllowed = Config.Net.MaxProcessPerTick })
+    local pump = CmdPump.new({ maxPerTick = Config.Net.MaxProcessPerTick, queue = queue })
+    local pipe = Pipeline.new({ commands = Commands, queue = queue, pump = pump, tickbase = tickbase })
+
     return {
         pos = Vector3.new(0, 5, 0),
         vel = Vector3.zero,
         yaw = 0,
         grounded = false,
-        queue = {}, -- тик -> команда
+        queue = queue,
+        pipe = pipe,
         lastTick = 0,
         lastApplied = 0,
         held = { 0, 0, 0, 0 },
@@ -118,7 +127,6 @@ local function onCharacter(player, character)
     st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
     st.vel = Vector3.zero
     st.grounded = false
-    st.lastApplied = st.lastTick
     st.trace = traceFor(character)
 end
 
@@ -151,63 +159,34 @@ Motion.OnServerEvent:Connect(function(player, batch)
         return
     end -- молча: спам не должен доходить до симуляции
 
-    local stateForValidation = { lastTick = st.lastTick, serverTick = st.lastApplied }
-    local clean, err = Commands.validate(batch, stateForValidation)
-    if not clean then
+    local result, reason = st.pipe:submit(batch, { lastTick = st.lastTick, serverTick = st.lastApplied })
+    if not result then
         -- отказ не «наказывает», а откатывает: клиент получит снапшот и встанет на истину
         if Config.Net.Debug then
             st.rej = (st.rej or 0) + 1
-            st.lastRej = err
+            st.lastRej = reason
             st.snap = (st.snap or 0) + 1
         end
-        Snapshot:FireClient(player, { tick = st.lastApplied, pos = st.pos, vel = st.vel, reject = err })
+        Snapshot:FireClient(player, { tick = st.lastApplied, pos = st.pos, vel = st.vel, reject = reason })
         return
     end
 
-    for _, cmd in ipairs(clean) do
-        if #st.queue < MAX_QUEUE then
-            st.queue[#st.queue + 1] = cmd
-            st.lastTick = cmd[1]
-            if Config.Net.Debug then
-                st.acc = (st.acc or 0) + 1
-            end
-        elseif Config.Net.Debug then
-            st.drop = (st.drop or 0) + 1
-        end
+    st.lastTick = math.max(st.lastTick, batch[#batch][1])
+    if Config.Net.Debug then
+        st.acc = (st.acc or 0) + result.accepted
+        st.drop = (st.drop or 0) + result.dropped
     end
 end)
 
-local function stepOne(player, st)
-    local nextTick = st.lastApplied + 1
-    local cmd = st.queue[1]
-
-    if cmd and cmd[1] == nextTick then
-        table.remove(st.queue, 1)
-        st.held = cmd
-    elseif cmd and cmd[1] < nextTick then
-        -- клиент опоздал: выбрасываем устаревшее, но не больше половины буфера
-        local dropped = 0
-        while st.queue[1] and st.queue[1][1] < nextTick and dropped < MAX_QUEUE / 2 do
-            table.remove(st.queue, 1)
-            dropped = dropped + 1
-            if Config.Net.Debug then
-                st.drop = (st.drop or 0) + 1
-            end
-        end
-        cmd = st.queue[1]
-        if cmd and cmd[1] == nextTick then
-            table.remove(st.queue, 1)
-            st.held = cmd
-        end
-    end
-
+local function applyCommand(player, st, cmd)
+    st.held = cmd
     if not st.trace then
         return
     end
 
-    Sim.step(st, st.held, { cfg = Config, trace = st.trace })
-    if st.held[5] then
-        st.yaw = math.rad(st.held[5])
+    Sim.step(st, cmd, { cfg = Config, trace = st.trace })
+    if cmd[5] then
+        st.yaw = math.rad(cmd[5])
     end
 
     if st.pos.Y < -200 then -- упал с карты: на респавн, а не в бесконечность
@@ -215,18 +194,18 @@ local function stepOne(player, st)
         st.vel = Vector3.zero
     end
 
-    st.lastApplied = nextTick
+    st.lastApplied = st.lastApplied + 1
 
     if st.root and st.root.Parent then
         st.root.CFrame = CFrame.new(st.pos + Vector3.new(0, st.bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
     end
 
-    if nextTick % Config.Net.SnapshotEvery == 0 then
+    if st.lastApplied % Config.Net.SnapshotEvery == 0 then
         if Config.Net.Debug then
             st.snap = st.snap + 1
         end
         Snapshot:FireClient(player, {
-            tick = nextTick,
+            tick = st.lastApplied,
             pos = st.pos,
             vel = st.vel,
             grounded = st.grounded,
@@ -240,7 +219,7 @@ local function stepOne(player, st)
                 player.Name,
                 st.lastApplied,
                 st.lastTick,
-                #st.queue,
+                st.queue.size,
                 st.acc or 0,
                 st.rej or 0,
                 st.drop or 0,
@@ -272,7 +251,10 @@ RunService.Heartbeat:Connect(function(dt)
     local steps = 0
     while accumulator >= DT and steps < 4 do
         for player, st in pairs(state) do
-            stepOne(player, st)
+            local r = st.pipe:tick()
+            for _, cmd in ipairs(r.commands) do
+                applyCommand(player, st, cmd)
+            end
         end
         accumulator = accumulator - DT
         steps = steps + 1
