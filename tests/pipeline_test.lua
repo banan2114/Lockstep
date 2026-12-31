@@ -24,7 +24,7 @@ local function newStack(maxDepth, maxAllowed)
 end
 
 local function command(tick, forward, buttons)
-    return { tick, forward or 0, 0, buttons or 0, 0 }
+    return { tick, forward or 0, 0, buttons or 0, 0, 0, tick, 0 }
 end
 
 local function submitRange(pipeline, state, first, last, forward, buttons)

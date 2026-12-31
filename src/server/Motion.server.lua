@@ -7,6 +7,13 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
+local Map = require(script.Parent.Map)
+local Match = require(Core.Match)
+local Weapon = require(Core.Weapon)
+local Spread = require(Core.Spread)
+local Hitboxes = require(Core.Hitboxes)
+Map.create(Config)
+Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
 local CmdQueue = require(Core.CmdQueue)
 local CmdPump = require(Core.CmdPump)
@@ -31,6 +38,7 @@ local function newState()
     local tickbase = Tickbase.new({ maxAllowed = Config.Net.MaxProcessPerTick })
     local pump = CmdPump.new({ maxPerTick = Config.Net.MaxProcessPerTick, queue = queue })
     local pipe = Pipeline.new({ commands = Commands, queue = queue, pump = pump, tickbase = tickbase })
+    local matchState = Match.new(Config)
 
     return {
         pos = Vector3.new(0, 5, 0),
@@ -47,6 +55,14 @@ local function newState()
         root = nil,
         humanoid = nil,
         spawnPending = false,
+        health = matchState.health,
+        alive = matchState.alive,
+        kills = matchState.kills,
+        deaths = matchState.deaths,
+        respawnAtTick = matchState.respawnAtTick,
+        respawnLoading = false,
+        weapon = matchState.weapon,
+        armorDurability = Config.Armor.PlateDurability,
         lastFireTick = -math.huge,
     }
 end
@@ -66,6 +82,23 @@ end
 
 local function sendSnapshot(player, st, snapshot)
     snapshot.vel = st.vel
+    snapshot.health = st.health
+    snapshot.alive = st.alive
+    snapshot.kills = st.kills
+    snapshot.deaths = st.deaths
+    snapshot.armorDurability = st.armorDurability
+    snapshot.respawnAtTick = st.respawnAtTick
+    if st.weapon then
+        snapshot.ammo = st.weapon.magazine
+        snapshot.reserve = st.weapon.reserve
+        snapshot.reloadStartTick = st.weapon.reloadStartTick
+        snapshot.reloadCompleteTick = st.weapon.reloadCompleteTick
+        snapshot.nextFireTick = st.weapon.nextFireTick
+        snapshot.lastShotTick = st.weapon.lastShotTick
+        snapshot.recoilPitch = st.weapon.recoilPitch
+        snapshot.recoilYaw = st.weapon.recoilYaw
+        snapshot.lastSpreadTick = st.weapon.lastSpreadTick
+    end
     if st.spawnPending then
         snapshot.spawn = true
         st.spawnPending = false
@@ -143,9 +176,28 @@ local function onCharacter(player, character)
     character:SetAttribute("Parked", true)
     st.root = hrp
     st.humanoid = humanoid
-    st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
+    local spawnPoints = Map.spawnPoints or {}
+    if #spawnPoints > 0 then
+        local spawnPoint = spawnPoints[math.random(#spawnPoints)]
+        st.pos = spawnPoint.Position - Vector3.new(0, Config.Map.SpawnSize[2] / 2, 0)
+    else
+        st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
+    end
+    hrp.CFrame = CFrame.new(st.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
+    if humanoid then
+        humanoid.MaxHealth = Config.Match.Health
+        humanoid.Health = Config.Match.Health
+    end
+    if st.respawnLoading then
+        Match.respawn(st, st.serverTick, Config)
+        st.respawnLoading = false
+    else
+        st.health = Config.Match.Health
+        st.alive = true
+    end
     st.vel = Vector3.zero
     st.grounded = false
+    st.armorDurability = Config.Armor.PlateDurability
     st.trace = traceFor(character)
     st.spawnPending = true
 end
@@ -222,12 +274,21 @@ local function processShot(player, st, cmd)
     end
 
     local commandTick = cmd[1]
-    if commandTick - st.lastFireTick < Config.Combat.FireCooldownTicks then
-        return
-    end
     if not st.root or not st.root.Parent then
         return
     end
+    if not Weapon.fire(st.weapon, commandTick, Config.Weapon) then
+        return
+    end
+    st.lastFireTick = commandTick
+    local horizontalSpeed = Vector3.new(st.vel.X, 0, st.vel.Z).Magnitude
+    local spreadOffset = Spread.calculate(
+        cmd[8],
+        { moving = horizontalSpeed > 0, ducked = st.ducked },
+        Config.Weapon.Spread,
+        st.weapon,
+        commandTick
+    )
 
     local combat = Config.Combat
     local rawView = cmd[7] == nil and commandTick or cmd[7]
@@ -248,9 +309,8 @@ local function processShot(player, st, cmd)
         return
     end
 
-    st.lastFireTick = commandTick
-    local yaw = math.rad(cmd[5] or 0)
-    local pitch = math.rad(cmd[6] or 0)
+    local yaw = math.rad((cmd[5] or 0) + spreadOffset.yaw)
+    local pitch = math.rad((cmd[6] or 0) + spreadOffset.pitch)
     local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
     local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
     local result = LagComp.resolve(combatHistory, player, rewind, origin, direction, {
@@ -258,6 +318,9 @@ local function processShot(player, st, cmd)
         halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
         headOffset = combat.HeadOffset,
         headHalf = combat.HeadHalf,
+        intersect = function(sample, rayOrigin, rayDirection, range)
+            return Hitboxes.intersect(rayOrigin, rayDirection, sample, combat.Hitboxes, range, LagComp.rayBox)
+        end,
         los = function(rayOrigin, hitPoint)
             local exclusions = {}
             for otherPlayer in pairs(state) do
@@ -278,21 +341,52 @@ local function processShot(player, st, cmd)
     local targetState = target and state[target]
     local healthAfter = "-"
     local damage = 0
-    if targetState and targetState.humanoid and targetState.humanoid.Health > 0 then
+    local armorType = "none"
+    local armorRoll = "-"
+    local armorDurability = targetState and targetState.armorDurability or 0
+    if targetState and targetState.alive and targetState.humanoid and targetState.health > 0 and result.zone then
         local humanoid = targetState.humanoid
-        damage = math.min(combat.Damage, humanoid.Health)
-        humanoid.Health = math.max(0, humanoid.Health - combat.Damage)
-        healthAfter = humanoid.Health
+        local damageResult = Hitboxes.applyDamage(
+            { zone = result.zone, distance = result.dist, armored = result.armored },
+            cmd[8],
+            Config.Weapon.Damage,
+            targetState.armorDurability,
+            Config.Armor,
+            Config.Weapon
+        )
+        targetState.armorDurability = damageResult.durability
+        armorDurability = damageResult.durability
+        armorType = damageResult.armor
+        armorRoll = damageResult.armorRoll or "-"
+        damage = math.min(damageResult.damage, targetState.health)
+        local killed = Match.damage(targetState, damage, st.serverTick, Config)
+        humanoid.Health = targetState.health
+        healthAfter = targetState.health
+        if killed then
+            Match.awardKill(st)
+            print(
+                string.format("[ls][server][kill] killer=%s victim=%s tick=%d", player.Name, target.Name, commandTick)
+            )
+        end
     else
         target = nil
     end
 
-    ShotResult:FireClient(player, { shooter = player, hit = target ~= nil, damage = damage })
+    ShotResult:FireClient(player, {
+        shooter = player,
+        hit = target ~= nil,
+        damage = damage,
+        zone = target and result.zone or nil,
+        distance = result.dist,
+        armor = armorType,
+        armorRoll = armorRoll,
+        durability = armorDurability,
+    })
 
     local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%.1f health=%s zone=%s armor=%s roll=%s dur=%.1f origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
             player.Name,
             target and target.Name or "-",
             commandTick,
@@ -300,6 +394,10 @@ local function processShot(player, st, cmd)
             result.dist or -1,
             damage,
             tostring(healthAfter),
+            target and result.zone or "-",
+            armorType,
+            tostring(armorRoll),
+            armorDurability,
             origin.X,
             origin.Y,
             origin.Z,
@@ -313,16 +411,20 @@ end
 
 local function applyCommand(player, st, cmd)
     st.held = cmd
-    if not st.trace then
+    if not st.alive or not st.trace then
         return
     end
 
+    Weapon.advance(st.weapon, cmd[1], Config.Weapon)
+    local buttons = cmd[4] or 0
+    if math.floor(buttons / Commands.BUTTON_RELOAD) % 2 == 1 then
+        Weapon.beginReload(st.weapon, cmd[1], Config.Weapon)
+    end
     Sim.step(st, cmd, { cfg = Config, trace = st.trace })
     if cmd[5] then
         st.yaw = math.rad(cmd[5])
     end
-    local alive = st.humanoid ~= nil and st.humanoid.Health > 0
-    combatHistory:record(player, cmd[1], st.pos, math.deg(st.yaw), alive)
+    combatHistory:record(player, cmd[1], st.pos, math.deg(st.yaw), st.alive)
 
     if st.pos.Y < -200 then -- упал с карты: на респавн, а не в бесконечность
         st.pos = Vector3.new(0, 1, 0)
@@ -358,15 +460,24 @@ local function applyCommand(player, st, cmd)
     end
 end
 
-Players.PlayerAdded:Connect(function(player)
+local function attachPlayer(player)
     state[player] = newState()
     player.CharacterAdded:Connect(function(character)
         onCharacter(player, character)
     end)
     if player.Character then
         onCharacter(player, player.Character)
+    else
+        task.spawn(function()
+            player:LoadCharacter()
+        end)
     end
-end)
+end
+
+Players.PlayerAdded:Connect(attachPlayer)
+for _, player in ipairs(Players:GetPlayers()) do
+    attachPlayer(player)
+end
 
 Players.PlayerRemoving:Connect(function(player)
     combatHistory:drop(player)
@@ -379,8 +490,19 @@ RunService.Heartbeat:Connect(function(dt)
     accumulator = accumulator + math.min(dt, 0.25)
     local steps = 0
     while accumulator >= DT and steps < 8 do
-        for _, st in pairs(state) do
+        for player, st in pairs(state) do
             st.serverTick = st.serverTick + 1
+            if
+                not st.alive
+                and not st.respawnLoading
+                and st.respawnAtTick ~= nil
+                and st.serverTick >= st.respawnAtTick
+            then
+                st.respawnLoading = true
+                task.spawn(function()
+                    player:LoadCharacter()
+                end)
+            end
         end
         for player, st in pairs(state) do
             local r = st.pipe:tick()
@@ -399,7 +521,10 @@ RunService.Heartbeat:Connect(function(dt)
                     id = entityPlayer,
                     pos = { x = entityState.pos.X, y = entityState.pos.Y, z = entityState.pos.Z },
                     yaw = math.deg(entityState.yaw),
-                    alive = entityState.humanoid ~= nil and entityState.humanoid.Health > 0,
+                    health = entityState.health,
+                    alive = entityState.alive,
+                    kills = entityState.kills,
+                    deaths = entityState.deaths,
                 }
             end
             for player, st in pairs(state) do

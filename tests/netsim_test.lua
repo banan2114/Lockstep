@@ -162,7 +162,7 @@ for frame = 1, 600 do
             return
         end
         clientTick = clientTick + 1
-        local cmd = { clientTick, 1, 1, 0, 0 }
+        local cmd = { clientTick, 1, 1, 0, 0, 0, clientTick, 0 }
         clientCommands[clientTick] = cmd
         pending[#pending + 1] = cmd
         Sim.step(client, cmd, { cfg = Config, trace = trace })

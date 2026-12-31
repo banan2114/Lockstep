@@ -15,6 +15,8 @@ local Commands = require(Core.Commands)
 local Sim = require(Core.Sim)
 local Bodies = require(Core.Bodies)
 local Interp = require(Core.Interp)
+local Weapon = require(Core.Weapon)
+local Spread = require(Core.Spread)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
@@ -34,6 +36,12 @@ local pending = {}
 local history = {}
 local lastSnapshotError = 0
 local ducking = false
+local reloadPending = false
+local firePending = false
+local pendingShotSeed = nil
+local clientWeapon = Weapon.new(Config.Weapon)
+local clientSpreadState = Spread.newState()
+local predictedShots = {}
 local corr, lastRej, resync = 0, "-", 0
 local worldSnapshots = Interp.new(8)
 local latestWorldTick = 0
@@ -54,6 +62,10 @@ local function viewSetting(name)
         end
     end
     return Config.View[name]
+end
+
+local function nextRandomSeed()
+    return math.random(0, 65535) * 65536 + math.random(0, 65535)
 end
 
 local function trace(origin, dir)
@@ -213,6 +225,87 @@ for index = 1, 4 do
 end
 local hitMarkerGeneration = 0
 
+local function makeHudLabel(name, size, position, anchor)
+    local label = Instance.new("TextLabel")
+    label.Name = name
+    label.Size = size
+    label.Position = position
+    label.AnchorPoint = anchor
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextStrokeTransparency = 0.35
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 20
+    label.Parent = cameraGui
+    return label
+end
+local hudHealth = makeHudLabel("Health", UDim2.fromOffset(180, 32), UDim2.new(0, 24, 1, -24), Vector2.new(0, 1))
+local hudAmmo = makeHudLabel("Ammo", UDim2.fromOffset(180, 32), UDim2.new(1, -24, 1, -24), Vector2.new(1, 1))
+local hudScore = makeHudLabel("Score", UDim2.fromOffset(240, 32), UDim2.fromScale(0.5, 0), Vector2.new(0.5, 0))
+local hudDeath = makeHudLabel("Death", UDim2.fromScale(0.5, 0.1), UDim2.fromScale(0.5, 0.45), Vector2.new(0.5, 0.5))
+hudDeath.Text = ""
+hudDeath.Visible = false
+local hudDebug = makeHudLabel("CombatDebug", UDim2.fromOffset(360, 36), UDim2.fromOffset(18, 42), Vector2.new(0, 0))
+hudDebug.TextSize = 14
+hudDebug.Text = "F3: combat debug"
+hudDebug.Visible = false
+local debugOverlayEnabled = false
+local lastShotDebugText = "F3: combat debug"
+local reloadBar = Instance.new("Frame")
+reloadBar.Name = "ReloadBar"
+reloadBar.Size = UDim2.fromOffset(180, 8)
+reloadBar.Position = UDim2.new(1, -24, 1, -66)
+reloadBar.AnchorPoint = Vector2.new(1, 1)
+reloadBar.BackgroundColor3 = Color3.fromRGB(55, 55, 55)
+reloadBar.BorderSizePixel = 0
+reloadBar.Visible = false
+reloadBar.Parent = cameraGui
+local reloadFill = Instance.new("Frame")
+reloadFill.Name = "Fill"
+reloadFill.Size = UDim2.fromScale(0, 1)
+reloadFill.BackgroundColor3 = Color3.fromRGB(255, 205, 90)
+reloadFill.BorderSizePixel = 0
+reloadFill.Parent = reloadBar
+
+local function updateHud(snapshot)
+    if snapshot.ammo ~= nil then
+        clientWeapon.magazine = snapshot.ammo
+    end
+    if snapshot.reserve ~= nil then
+        clientWeapon.reserve = snapshot.reserve
+    end
+    clientWeapon.reloadStartTick = snapshot.reloadStartTick
+    clientWeapon.reloadCompleteTick = snapshot.reloadCompleteTick
+    clientWeapon.nextFireTick = snapshot.nextFireTick or clientWeapon.nextFireTick
+    clientWeapon.lastShotTick = snapshot.lastShotTick
+    if snapshot.health ~= nil then
+        hudHealth.Text = string.format("HP: %d", snapshot.health)
+    end
+    if snapshot.ammo ~= nil and snapshot.reserve ~= nil then
+        hudAmmo.Text = string.format("%d / %d", snapshot.ammo, snapshot.reserve)
+    end
+    if snapshot.kills ~= nil and snapshot.deaths ~= nil then
+        hudScore.Text = string.format("K %d  /  D %d", snapshot.kills, snapshot.deaths)
+    end
+    local serverTick = snapshot.serverTick or 0
+    local reloadStart = snapshot.reloadStartTick
+    local reloadComplete = snapshot.reloadCompleteTick
+    if reloadStart and reloadComplete and reloadComplete > reloadStart and serverTick < reloadComplete then
+        reloadBar.Visible = true
+        reloadFill.Size =
+            UDim2.fromScale(math.clamp((serverTick - reloadStart) / (reloadComplete - reloadStart), 0, 1), 1)
+    else
+        reloadBar.Visible = false
+    end
+    if snapshot.alive == false then
+        local seconds = math.max(0, math.ceil(((snapshot.respawnAtTick or serverTick) - serverTick) / Config.Net.Tick))
+        hudDeath.Text = string.format("ВЫ УБИТЫ · %d", seconds)
+        hudDeath.Visible = true
+    else
+        hudDeath.Visible = false
+    end
+end
+
 local viewModel = Instance.new("Model")
 viewModel.Name = "LockstepViewmodel"
 local viewParts = {}
@@ -304,13 +397,17 @@ UserInputService.WindowFocused:Connect(function()
     UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 end)
 
-local function createShotEffects()
+local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees, shotOrigin)
     camera = workspace.CurrentCamera
     if not camera then
         return
     end
-    local cameraOrigin = camera.CFrame.Position
-    local direction = camera.CFrame.LookVector * Config.Combat.Range
+    local origin = shotOrigin or camera.CFrame.Position
+    local yaw = math.rad(yawDegrees + spreadOffset.yaw)
+    local pitch = math.rad(pitchDegrees + spreadOffset.pitch)
+    local look = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
+    local direction = look * Config.Combat.Range
+    local aimFrame = CFrame.new(origin) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     local exclusions = { bodyFolder, viewModel }
@@ -320,9 +417,9 @@ local function createShotEffects()
         end
     end
     params.FilterDescendantsInstances = exclusions
-    local rayResult = workspace:Raycast(cameraOrigin, direction, params)
-    local hitPosition = rayResult and rayResult.Position or cameraOrigin + direction
-    local muzzle = camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
+    local rayResult = workspace:Raycast(origin, direction, params)
+    local hitPosition = rayResult and rayResult.Position or origin + direction
+    local muzzle = aimFrame * CFrame.new(0.42, -0.42, -1.0)
 
     local flash = acquireEffect("flash")
     if flash then
@@ -369,13 +466,36 @@ local function createShotEffects()
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
+    if input.KeyCode == Enum.KeyCode.F3 and not processed then
+        debugOverlayEnabled = not debugOverlayEnabled
+        hudDebug.Visible = debugOverlayEnabled
+        hudDebug.Text = lastShotDebugText
+    end
+    if input.KeyCode == Enum.KeyCode.R and not processed then
+        reloadPending = true
+    end
     if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
         recoilKick = recoilKick + (viewSetting("Recoil") or 0.8)
-        createShotEffects()
+        pendingShotSeed = nextRandomSeed()
+        firePending = true
     end
 end)
 
 ShotResult.OnClientEvent:Connect(function(result)
+    local distance = result.distance and string.format("%.1f", result.distance) or "-"
+    local armorRoll = result.armorRoll and tostring(result.armorRoll) or "-"
+    local durability = result.durability and string.format("%.1f", result.durability) or "-"
+    lastShotDebugText = string.format(
+        "ZONE %s · %s studs · %s roll %s · plate dur %s",
+        result.zone or "MISS",
+        distance,
+        result.armor or "none",
+        armorRoll,
+        durability
+    )
+    if debugOverlayEnabled then
+        hudDebug.Text = lastShotDebugText
+    end
     if not result.hit then
         return
     end
@@ -427,24 +547,48 @@ RunService.Heartbeat:Connect(function(dt)
     if ducking then
         buttons = buttons + Commands.BUTTON_DUCK
     end
-    if UserInputService:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then
-        buttons = buttons + Commands.BUTTON_FIRE
-    end
-
     acc = acc + dt
     while acc >= 1 / Config.Net.Tick do
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
+            local commandButtons = buttons
+            local randomSeed = firePending and pendingShotSeed or nextRandomSeed()
+            Weapon.advance(clientWeapon, tick, Config.Weapon)
+            if reloadPending then
+                commandButtons = commandButtons + Commands.BUTTON_RELOAD
+                Weapon.beginReload(clientWeapon, tick, Config.Weapon)
+                reloadPending = false
+            end
+            local shotFired = firePending and Weapon.fire(clientWeapon, tick, Config.Weapon) or false
+            if shotFired then
+                commandButtons = commandButtons + Commands.BUTTON_FIRE
+            end
             local viewTick = math.min(
                 tick,
                 math.max(0, Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks))
             )
-            local cmd =
-                { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch, viewTick }
+            local cmd = Commands.build(tick, fwd, str, commandButtons, math.deg(yaw), pitch, viewTick, randomSeed)
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)
+            if shotFired then
+                local horizontalSpeed = Vector3.new(pred.vel.X, 0, pred.vel.Z).Magnitude
+                local movement = { moving = horizontalSpeed > 0, ducked = pred.ducked }
+                local spreadOffset =
+                    Spread.calculate(randomSeed, movement, Config.Weapon.Spread, clientSpreadState, tick)
+                predictedShots[tick] = { seed = randomSeed, moving = movement.moving, ducked = movement.ducked }
+                local historical = history[viewTick % Config.Net.History]
+                local shotOrigin = pred.pos + Vector3.new(0, Config.Combat.EyeHeight, 0)
+                if historical and historical.tick == viewTick then
+                    shotOrigin = historical.pos + Vector3.new(0, Config.Combat.EyeHeight, 0)
+                end
+                createShotEffects(spreadOffset, cmd[5], cmd[6], shotOrigin)
+            end
+            if firePending then
+                firePending = false
+                pendingShotSeed = nil
+            end
 
             while #pending > Config.Net.MaxBatch * 2 do
                 table.remove(pending, 1)
@@ -569,6 +713,33 @@ RunService.RenderStepped:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
+    updateHud(snap)
+    if snap.recoilPitch ~= nil then
+        clientSpreadState.recoilPitch = snap.recoilPitch
+        clientSpreadState.recoilYaw = snap.recoilYaw or 0
+        clientSpreadState.lastSpreadTick = snap.lastSpreadTick
+        local confirmedTick = snap.simTick or 0
+        for shotTick in pairs(predictedShots) do
+            if shotTick <= confirmedTick then
+                predictedShots[shotTick] = nil
+            end
+        end
+        local replayTicks = {}
+        for shotTick in pairs(predictedShots) do
+            replayTicks[#replayTicks + 1] = shotTick
+        end
+        table.sort(replayTicks)
+        for _, shotTick in ipairs(replayTicks) do
+            local shot = predictedShots[shotTick]
+            Spread.calculate(
+                shot.seed,
+                { moving = shot.moving, ducked = shot.ducked },
+                Config.Weapon.Spread,
+                clientSpreadState,
+                shotTick
+            )
+        end
+    end
     if snap.entities then
         local entities = {}
         for _, entity in ipairs(snap.entities) do
@@ -586,6 +757,7 @@ Snapshot.OnClientEvent:Connect(function(snap)
         Interp.push(worldSnapshots, { simTick = latestWorldTick, entities = entities })
     end
     if snap.spawn then
+        predictedShots = {}
         pred.pos = snap.pos
         pred.vel = snap.vel or Vector3.zero
         pending = {}

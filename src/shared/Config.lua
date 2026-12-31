@@ -45,8 +45,42 @@ Config.Combat = {
     HeadHalf = 0.8,
     Damage = 25,
     FireCooldownTicks = 8,
+    Hitboxes = {
+        { Zone = "Head", Center = { 0, 4.5, 0 }, Half = { 0.8, 0.8, 0.8 }, Armored = false },
+        { Zone = "Neck", Center = { 0, 3.72, 0 }, Half = { 0.42, 0.34, 0.44 }, Armored = false },
+        { Zone = "Thorax", Center = { 0, 2.72, 0 }, Half = { 0.82, 0.72, 0.55 }, Armored = true },
+        { Zone = "Stomach", Center = { 0, 1.88, 0 }, Half = { 0.68, 0.48, 0.52 }, Armored = true },
+        { Zone = "Pelvis", Center = { 0, 1.12, 0 }, Half = { 0.7, 0.35, 0.52 }, Armored = false },
+        { Zone = "Arm", Center = { -0.98, 2.65, 0 }, Half = { 0.28, 0.68, 0.34 }, Armored = false },
+        { Zone = "Arm", Center = { 0.98, 2.65, 0 }, Half = { 0.28, 0.68, 0.34 }, Armored = false },
+        { Zone = "Legs", Center = { -0.42, 0.48, 0 }, Half = { 0.34, 0.48, 0.38 }, Armored = false },
+        { Zone = "Legs", Center = { 0.42, 0.48, 0 }, Half = { 0.34, 0.48, 0.38 }, Armored = false },
+    },
     MaxUnlagTicks = 13,
     MaxRewindTicks = 192,
+}
+
+Config.Weapon = {
+    MagSize = 30,
+    Reserve = 90,
+    ReloadTicks = 160,
+    FireCooldownTicks = 8,
+    Damage = 25,
+    HeadMultiplier = 4,
+    ZoneMultipliers = { Head = 4, Neck = 1.5, Thorax = 1.15, Stomach = 1, Pelvis = 0.9, Arm = 0.75, Legs = 0.65 },
+    Falloff = { StartDistance = 75, EndDistance = 300, MinMultiplier = 0.45 },
+    Spread = {
+        StandPellets = 1,
+        SpreadDegrees = { Stand = 0.6, Move = 2.4, Duck = 0.3 },
+        RecoilPitch = 0.8,
+        RecoilYaw = 0.25,
+    },
+}
+
+Config.Armor = {
+    PlateDurability = 100,
+    PlateChancePercent = 70,
+    AbsorbFraction = 0.7,
 }
 
 Config.View = {
@@ -62,10 +96,59 @@ Config.View = {
     Recoil = 0.8,
 }
 
+Config.Map = {
+    Enabled = true,
+    HalfSize = 200,
+    Floor = { Size = { 400, 1, 400 }, Position = { 0, -0.5, 0 } },
+    Walls = {
+        { Size = { 400, 40, 4 }, Position = { 0, 20, -198 } },
+        { Size = { 400, 40, 4 }, Position = { 0, 20, 198 } },
+        { Size = { 4, 40, 400 }, Position = { -198, 20, 0 } },
+        { Size = { 4, 40, 400 }, Position = { 198, 20, 0 } },
+    },
+    Covers = {
+        {
+            Size = { 20, 10, 20 },
+            Positions = {
+                { -100, 5, -100 },
+                { 100, 5, -100 },
+                { -100, 5, 100 },
+                { 100, 5, 100 },
+            },
+        },
+        {
+            Size = { 30, 8, 6 },
+            Positions = {
+                { -60, 4, 0 },
+                { 60, 4, 0 },
+                { 0, 4, -60 },
+                { 0, 4, 60 },
+            },
+        },
+    },
+    SpawnSize = { 6, 1, 6 },
+    SpawnPoints = {
+        { Team = 1, Position = { -170, 0.5, -170 } },
+        { Team = 2, Position = { 170, 0.5, 170 } },
+    },
+    Stairs = {
+        Size = { 6, 1, 5 },
+        Positions = {
+            { -90, 0.5, 0 },
+            { -84, 1.5, 0 },
+            { -78, 2.5, 0 },
+            { -72, 3.5, 0 },
+        },
+    },
+}
+
 Config.Match = {
     RoundTime = 115,
     FreezeTime = 5,
     MaxPlayers = 10,
+    Health = 100,
+    RespawnTicks = 96,
+    ScoreLimit = 25,
 }
 
 return Config

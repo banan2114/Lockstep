@@ -1,5 +1,5 @@
 -- Протокол ввода. Клиент присылает только намерение, никогда — позицию.
--- Команда: { tick, qfwd, qside, buttons, yaw, pitch, viewTick }
+-- Команда: { tick, qfwd, qside, buttons, yaw, pitch, viewTick, random_seed }
 --   qfwd/qside квантованы в [-1,1], углы хранятся в градусах с шагом 0.01
 -- buttons: битовая маска 1=jump 2=duck 4=fire 8=alt
 -- Файл намеренно на чистом Lua 5.1: его можно гонять в тестах без Roblox.
@@ -10,6 +10,7 @@ Commands.BUTTON_JUMP = 1
 Commands.BUTTON_DUCK = 2
 Commands.BUTTON_FIRE = 4
 Commands.BUTTON_ALT = 8
+Commands.BUTTON_RELOAD = 16
 
 local TICK = 64
 local WINDOW = 8
@@ -37,6 +38,11 @@ end
 local YAW_MIN, YAW_MAX = -180, 180
 local PITCH_MIN, PITCH_MAX = -89, 89
 local ANGLE_QUANT = 100
+local MAX_RANDOM_SEED = 4294967295
+
+local function validRandomSeed(seed)
+    return type(seed) == "number" and seed == math.floor(seed) and seed >= 0 and seed <= MAX_RANDOM_SEED
+end
 
 local function quantizeAngle(value, minimum, maximum)
     if type(value) ~= "number" or value ~= value then
@@ -50,7 +56,7 @@ local function quantizeAngle(value, minimum, maximum)
     return math.floor(value * ANGLE_QUANT + 0.5) / ANGLE_QUANT
 end
 
-function Commands.build(tick, qfwd, qside, buttons, yaw, pitch, viewTick)
+function Commands.build(tick, qfwd, qside, buttons, yaw, pitch, viewTick, randomSeed)
     return {
         tick,
         Commands.quantize(qfwd),
@@ -59,6 +65,7 @@ function Commands.build(tick, qfwd, qside, buttons, yaw, pitch, viewTick)
         quantizeAngle(yaw or 0, YAW_MIN, YAW_MAX) or 0,
         quantizeAngle(pitch or 0, PITCH_MIN, PITCH_MAX) or 0,
         viewTick,
+        validRandomSeed(randomSeed) and randomSeed or 0,
     }
 end
 
@@ -83,6 +90,10 @@ function Commands.parse(command)
     if not validViewTick(viewTick, tick) then
         return nil, "cmd: bad viewTick"
     end
+    local randomSeed = command[8]
+    if not validRandomSeed(randomSeed) then
+        return nil, "cmd: bad random_seed"
+    end
     return {
         tick = tick,
         qfwd = command[2],
@@ -91,6 +102,7 @@ function Commands.parse(command)
         yaw = command[5] or 0,
         pitch = command[6] or 0,
         viewTick = viewTick,
+        random_seed = randomSeed,
     }
 end
 
@@ -127,6 +139,10 @@ function Commands.validate(batch, state)
         if not validViewTick(viewTick, t) then
             return nil, "cmd[" .. i .. "]: bad viewTick"
         end
+        local randomSeed = c[8]
+        if not validRandomSeed(randomSeed) then
+            return nil, "cmd[" .. i .. "]: bad random_seed"
+        end
         if t <= last then
             return nil, "cmd[" .. i .. "]: tick " .. t .. " <= " .. last
         end
@@ -148,7 +164,7 @@ function Commands.validate(batch, state)
         if pitch == nil then
             return nil, "cmd[" .. i .. "]: bad pitch"
         end
-        if type(buttons) ~= "number" or buttons ~= math.floor(buttons) or buttons < 0 or buttons > 15 then
+        if type(buttons) ~= "number" or buttons ~= math.floor(buttons) or buttons < 0 or buttons > 31 then
             return nil, "cmd[" .. i .. "]: bad buttons"
         end
         if t - last > 0 then
@@ -164,7 +180,7 @@ function Commands.validate(batch, state)
         end
 
         last = t
-        out[i] = { t, mx, my, buttons, yaw, pitch, viewTick }
+        out[i] = { t, mx, my, buttons, yaw, pitch, viewTick, randomSeed }
     end
 
     return out
@@ -182,7 +198,8 @@ function Commands.limits()
         PITCH_MIN = PITCH_MIN,
         PITCH_MAX = PITCH_MAX,
         ANGLE_QUANT = ANGLE_QUANT,
-        FIELDS = 7,
+        FIELDS = 8,
+        MAX_RANDOM_SEED = MAX_RANDOM_SEED,
     }
 end
 
