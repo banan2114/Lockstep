@@ -8,7 +8,9 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Map = require(script.Parent.Map)
+local Match = require(Core.Match)
 Map.create(Config)
+Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
 local CmdQueue = require(Core.CmdQueue)
 local CmdPump = require(Core.CmdPump)
@@ -33,6 +35,7 @@ local function newState()
     local tickbase = Tickbase.new({ maxAllowed = Config.Net.MaxProcessPerTick })
     local pump = CmdPump.new({ maxPerTick = Config.Net.MaxProcessPerTick, queue = queue })
     local pipe = Pipeline.new({ commands = Commands, queue = queue, pump = pump, tickbase = tickbase })
+    local matchState = Match.new(Config)
 
     return {
         pos = Vector3.new(0, 5, 0),
@@ -49,6 +52,13 @@ local function newState()
         root = nil,
         humanoid = nil,
         spawnPending = false,
+        health = matchState.health,
+        alive = matchState.alive,
+        kills = matchState.kills,
+        deaths = matchState.deaths,
+        respawnAtTick = matchState.respawnAtTick,
+        respawnLoading = false,
+        weapon = matchState.weapon,
         lastFireTick = -math.huge,
     }
 end
@@ -68,6 +78,16 @@ end
 
 local function sendSnapshot(player, st, snapshot)
     snapshot.vel = st.vel
+    snapshot.health = st.health
+    snapshot.alive = st.alive
+    snapshot.kills = st.kills
+    snapshot.deaths = st.deaths
+    snapshot.respawnAtTick = st.respawnAtTick
+    if st.weapon then
+        snapshot.ammo = st.weapon.magazine
+        snapshot.reserve = st.weapon.reserve
+        snapshot.reloadCompleteTick = st.weapon.reloadCompleteTick
+    end
     if st.spawnPending then
         snapshot.spawn = true
         st.spawnPending = false
@@ -145,7 +165,25 @@ local function onCharacter(player, character)
     character:SetAttribute("Parked", true)
     st.root = hrp
     st.humanoid = humanoid
-    st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
+    local spawnPoints = Map.spawnPoints or {}
+    if #spawnPoints > 0 then
+        local spawnPoint = spawnPoints[math.random(#spawnPoints)]
+        st.pos = spawnPoint.Position - Vector3.new(0, Config.Map.SpawnSize[2] / 2, 0)
+    else
+        st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
+    end
+    hrp.CFrame = CFrame.new(st.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
+    if humanoid then
+        humanoid.MaxHealth = Config.Match.Health
+        humanoid.Health = Config.Match.Health
+    end
+    if st.respawnLoading then
+        Match.respawn(st, st.serverTick, Config)
+        st.respawnLoading = false
+    else
+        st.health = Config.Match.Health
+        st.alive = true
+    end
     st.vel = Vector3.zero
     st.grounded = false
     st.trace = traceFor(character)
@@ -280,11 +318,18 @@ local function processShot(player, st, cmd)
     local targetState = target and state[target]
     local healthAfter = "-"
     local damage = 0
-    if targetState and targetState.humanoid and targetState.humanoid.Health > 0 then
+    if targetState and targetState.alive and targetState.humanoid and targetState.health > 0 then
         local humanoid = targetState.humanoid
-        damage = math.min(combat.Damage, humanoid.Health)
-        humanoid.Health = math.max(0, humanoid.Health - combat.Damage)
-        healthAfter = humanoid.Health
+        damage = math.min(combat.Damage, targetState.health)
+        local killed = Match.damage(targetState, damage, st.serverTick, Config)
+        humanoid.Health = targetState.health
+        healthAfter = targetState.health
+        if killed then
+            Match.awardKill(st)
+            print(
+                string.format("[ls][server][kill] killer=%s victim=%s tick=%d", player.Name, target.Name, commandTick)
+            )
+        end
     else
         target = nil
     end
@@ -315,7 +360,7 @@ end
 
 local function applyCommand(player, st, cmd)
     st.held = cmd
-    if not st.trace then
+    if not st.alive or not st.trace then
         return
     end
 
@@ -323,8 +368,7 @@ local function applyCommand(player, st, cmd)
     if cmd[5] then
         st.yaw = math.rad(cmd[5])
     end
-    local alive = st.humanoid ~= nil and st.humanoid.Health > 0
-    combatHistory:record(player, cmd[1], st.pos, math.deg(st.yaw), alive)
+    combatHistory:record(player, cmd[1], st.pos, math.deg(st.yaw), st.alive)
 
     if st.pos.Y < -200 then -- упал с карты: на респавн, а не в бесконечность
         st.pos = Vector3.new(0, 1, 0)
@@ -360,15 +404,24 @@ local function applyCommand(player, st, cmd)
     end
 end
 
-Players.PlayerAdded:Connect(function(player)
+local function attachPlayer(player)
     state[player] = newState()
     player.CharacterAdded:Connect(function(character)
         onCharacter(player, character)
     end)
     if player.Character then
         onCharacter(player, player.Character)
+    else
+        task.spawn(function()
+            player:LoadCharacter()
+        end)
     end
-end)
+end
+
+Players.PlayerAdded:Connect(attachPlayer)
+for _, player in ipairs(Players:GetPlayers()) do
+    attachPlayer(player)
+end
 
 Players.PlayerRemoving:Connect(function(player)
     combatHistory:drop(player)
@@ -381,8 +434,19 @@ RunService.Heartbeat:Connect(function(dt)
     accumulator = accumulator + math.min(dt, 0.25)
     local steps = 0
     while accumulator >= DT and steps < 8 do
-        for _, st in pairs(state) do
+        for player, st in pairs(state) do
             st.serverTick = st.serverTick + 1
+            if
+                not st.alive
+                and not st.respawnLoading
+                and st.respawnAtTick ~= nil
+                and st.serverTick >= st.respawnAtTick
+            then
+                st.respawnLoading = true
+                task.spawn(function()
+                    player:LoadCharacter()
+                end)
+            end
         end
         for player, st in pairs(state) do
             local r = st.pipe:tick()
@@ -401,7 +465,10 @@ RunService.Heartbeat:Connect(function(dt)
                     id = entityPlayer,
                     pos = { x = entityState.pos.X, y = entityState.pos.Y, z = entityState.pos.Z },
                     yaw = math.deg(entityState.yaw),
-                    alive = entityState.humanoid ~= nil and entityState.humanoid.Health > 0,
+                    health = entityState.health,
+                    alive = entityState.alive,
+                    kills = entityState.kills,
+                    deaths = entityState.deaths,
                 }
             end
             for player, st in pairs(state) do

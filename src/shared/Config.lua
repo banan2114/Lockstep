@@ -112,6 +112,9 @@ Config.Match = {
     RoundTime = 115,
     FreezeTime = 5,
     MaxPlayers = 10,
+    Health = 100,
+    RespawnTicks = 96,
+    ScoreLimit = 25,
 }
 
 return Config
