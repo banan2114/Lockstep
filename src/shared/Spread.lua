@@ -1,4 +1,4 @@
--- Детерминированный LCG-разброс и серийная отдача, общий для клиента и сервера.
+-- Детерминированный LCG-разброс; не содержит и не изменяет состояние отдачи.
 local Spread = {}
 local MODULUS = 4294967296
 local LCG_MULTIPLIER = 1664525
@@ -15,63 +15,69 @@ local function gaussian(seed)
     seed, first = nextUnit(seed)
     local second
     seed, second = nextUnit(seed)
-    return seed, (first + second - 1) * GAUSSIAN_SCALE
+    return (first + second - 1) * GAUSSIAN_SCALE, seed
 end
 
-local function clamp(value, limit)
-    return math.max(-limit, math.min(limit, value))
-end
-
-function Spread.newState()
-    return { recoilPitch = 0, recoilYaw = 0, lastSpreadTick = nil }
-end
-
-function Spread.reset(state)
-    state.recoilPitch = 0
-    state.recoilYaw = 0
-    state.lastSpreadTick = nil
-end
-
-function Spread.calculate(seed, movement, settings, state, tick)
-    state = state or Spread.newState()
-    movement = movement or {}
-    if state.lastSpreadTick and tick - state.lastSpreadTick >= 8 then
-        Spread.reset(state)
+function Spread.movementState(movement)
+    if movement and movement.ducked then
+        return "duck"
+    elseif movement and movement.moving then
+        return "move"
     end
+    return "stand"
+end
 
+function Spread.movementStateFromVelocity(velocity, ducked)
+    local horizontalSpeed = math.sqrt(velocity.X * velocity.X + velocity.Z * velocity.Z)
+    if ducked then
+        return "duck", horizontalSpeed
+    elseif horizontalSpeed > 0 then
+        return "move", horizontalSpeed
+    end
+    return "stand", horizontalSpeed
+end
+
+function Spread.movementFromVelocity(velocity, ducked)
+    local state, horizontalSpeed = Spread.movementStateFromVelocity(velocity, ducked)
+    return { moving = state == "move", ducked = state == "duck", state = state }, horizontalSpeed
+end
+
+function Spread.calculate(seed, movement, settings, tick)
+    movement = movement or {}
+    local state = movement.state or Spread.movementState(movement)
     local spreadDegrees = settings.SpreadDegrees.Stand
-    if movement.ducked then
+    if state == "duck" then
         spreadDegrees = settings.SpreadDegrees.Duck
-    elseif movement.moving then
+    elseif state == "move" then
         spreadDegrees = settings.SpreadDegrees.Move
     end
 
     seed = math.floor(seed or 0) % MODULUS
-    local spreadPitch
-    seed, spreadPitch = gaussian(seed)
-    local spreadYaw
-    seed, spreadYaw = gaussian(seed)
-    spreadPitch = clamp(spreadPitch * spreadDegrees, spreadDegrees * 2)
-    spreadYaw = clamp(spreadYaw * spreadDegrees, spreadDegrees * 2)
+    local randomSeed = seed
+    local spreadPitch, nextSeed = gaussian(seed)
+    local spreadYaw = gaussian(nextSeed)
+    spreadPitch = spreadPitch * spreadDegrees
+    spreadYaw = spreadYaw * spreadDegrees
 
-    local recoilPitch = state.recoilPitch or 0
-    local recoilYaw = state.recoilYaw or 0
-    local yawDirection = spreadYaw < 0 and -1 or 1
-    if spreadYaw == 0 then
-        yawDirection = seed % 2 == 0 and -1 or 1
+    local magnitude = math.sqrt(spreadPitch * spreadPitch + spreadYaw * spreadYaw)
+    if magnitude > spreadDegrees then
+        local scale = spreadDegrees / magnitude
+        spreadPitch = spreadPitch * scale
+        spreadYaw = spreadYaw * scale
+        magnitude = spreadDegrees
     end
 
-    state.recoilPitch = recoilPitch + settings.RecoilPitch
-    state.recoilYaw = recoilYaw + settings.RecoilYaw * yawDirection
-    state.lastSpreadTick = tick
-
     return {
-        pitch = spreadPitch + recoilPitch,
-        yaw = spreadYaw + recoilYaw,
+        pitch = spreadPitch,
+        yaw = spreadYaw,
         spreadPitch = spreadPitch,
         spreadYaw = spreadYaw,
+        magnitude = magnitude,
         spreadDegrees = spreadDegrees,
         pellets = settings.StandPellets,
+        seed = randomSeed,
+        tick = tick,
+        state = state,
     }
 end
 
