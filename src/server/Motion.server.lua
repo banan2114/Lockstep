@@ -20,6 +20,7 @@ local combatHistory = LagComp.new(Config.Combat.MaxRewindTicks + 1)
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
+local ShotResult = Net:WaitForChild("shot_result")
 
 local DT = 1 / Config.Net.Tick
 
@@ -285,6 +286,8 @@ local function processShot(player, st, cmd)
     else
         target = nil
     end
+
+    ShotResult:FireClient(player, { shooter = player, hit = target ~= nil, damage = damage })
 
     local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(

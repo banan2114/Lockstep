@@ -6,6 +6,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local Debris = game:GetService("Debris")
 local ContextActionService = game:GetService("ContextActionService")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
@@ -18,6 +19,7 @@ local Interp = require(Core.Interp)
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
+local ShotResult = Net:WaitForChild("shot_result")
 
 local player = Players.LocalPlayer
 
@@ -153,6 +155,13 @@ local function watchPlayer(otherPlayer)
         hideParkedRig(char)
     end
     otherPlayer.CharacterAdded:Connect(watchCharacter)
+    otherPlayer.CharacterRemoving:Connect(function(char)
+        local model = bodyModels[char]
+        if model then
+            model:Destroy()
+            bodyModels[char] = nil
+        end
+    end)
     if otherPlayer.Character then
         watchCharacter(otherPlayer.Character)
     end
@@ -188,6 +197,22 @@ for _, name in ipairs({ "Up", "Down", "Left", "Right", "Dot" }) do
     frame.Parent = cameraGui
     crosshair[name] = frame
 end
+local hitMarkerFrames = {}
+for index = 1, 4 do
+    local frame = Instance.new("Frame")
+    frame.Name = "HitMarker" .. index
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+    frame.Size = UDim2.fromOffset(9, 2)
+    frame.Rotation = index % 2 == 0 and -45 or 45
+    frame.BorderSizePixel = 0
+    frame.BackgroundColor3 = Color3.new(1, 1, 1)
+    frame.Visible = false
+    frame.Parent = cameraGui
+    hitMarkerFrames[#hitMarkerFrames + 1] = frame
+end
+local hitMarkerGeneration = 0
+
 local viewModel = Instance.new("Model")
 viewModel.Name = "LockstepViewmodel"
 local viewParts = {}
@@ -208,6 +233,62 @@ makeViewPart("Grip", Vector3.new(0.22, 0.42, 0.26), Color3.fromRGB(35, 35, 38))
 makeViewPart("Slide", Vector3.new(0.24, 0.18, 0.62), Color3.fromRGB(90, 92, 98))
 makeViewPart("Barrel", Vector3.new(0.1, 0.1, 0.28), Color3.fromRGB(25, 25, 28))
 
+local effectLimits = { flash = 2, tracer = 2, spark = 16 }
+local effectPools = { flash = {}, tracer = {}, spark = {} }
+local effectCreated = { flash = 0, tracer = 0, spark = 0 }
+local activeEffects = 0
+local function createEffectRecord(kind)
+    local part = Instance.new("Part")
+    part.Name = "ShotEffect_" .. kind
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Material = Enum.Material.Neon
+    part.CastShadow = false
+    if kind == "flash" then
+        local light = Instance.new("PointLight")
+        light.Color = Color3.fromRGB(255, 210, 120)
+        light.Brightness = 3
+        light.Range = 8
+        light.Parent = part
+    end
+    effectCreated[kind] = effectCreated[kind] + 1
+    return { kind = kind, part = part, active = false }
+end
+local function acquireEffect(kind)
+    local pool = effectPools[kind]
+    local record = table.remove(pool)
+    if not record and effectCreated[kind] < effectLimits[kind] then
+        record = createEffectRecord(kind)
+    end
+    if not record then
+        return nil
+    end
+    record.active = true
+    record.part.Parent = workspace
+    activeEffects = activeEffects + 1
+    return record
+end
+local function releaseEffect(record)
+    if not record or not record.active then
+        return
+    end
+    record.active = false
+    local light = record.part:FindFirstChildOfClass("PointLight")
+    if light then
+        light.Enabled = false
+    end
+    record.part.Parent = nil
+    activeEffects = math.max(0, activeEffects - 1)
+    table.insert(effectPools[record.kind], record)
+end
+local function scheduleEffectRelease(record, lifetime)
+    task.delay(lifetime, function()
+        releaseEffect(record)
+    end)
+end
+
 UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 UserInputService.InputChanged:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseMovement then
@@ -221,6 +302,95 @@ UserInputService.WindowFocusReleased:Connect(function()
 end)
 UserInputService.WindowFocused:Connect(function()
     UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+end)
+
+local function createShotEffects()
+    camera = workspace.CurrentCamera
+    if not camera then
+        return
+    end
+    local cameraOrigin = camera.CFrame.Position
+    local direction = camera.CFrame.LookVector * Config.Combat.Range
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local exclusions = { bodyFolder, viewModel }
+    for _, otherPlayer in ipairs(Players:GetPlayers()) do
+        if otherPlayer.Character then
+            exclusions[#exclusions + 1] = otherPlayer.Character
+        end
+    end
+    params.FilterDescendantsInstances = exclusions
+    local rayResult = workspace:Raycast(cameraOrigin, direction, params)
+    local hitPosition = rayResult and rayResult.Position or cameraOrigin + direction
+    local muzzle = camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
+
+    local flash = acquireEffect("flash")
+    if flash then
+        flash.part.Size = Vector3.new(0.22, 0.22, 0.22)
+        flash.part.Color = Color3.fromRGB(255, 190, 85)
+        flash.part.CFrame = muzzle
+        local light = flash.part:FindFirstChildOfClass("PointLight")
+        if light then
+            light.Enabled = true
+        end
+        scheduleEffectRelease(flash, 0.06)
+    end
+
+    local tracer = acquireEffect("tracer")
+    if tracer then
+        local length = (hitPosition - muzzle.Position).Magnitude
+        tracer.part.Size = Vector3.new(0.035, 0.035, math.max(length, 0.05))
+        tracer.part.Color = Color3.fromRGB(255, 235, 145)
+        tracer.part.CFrame = CFrame.lookAt((muzzle.Position + hitPosition) * 0.5, hitPosition)
+        scheduleEffectRelease(tracer, 0.04)
+    end
+
+    if rayResult then
+        local sparkCount = math.random(3, 5)
+        for _ = 1, sparkCount do
+            local spark = acquireEffect("spark")
+            if spark then
+                spark.part.Size = Vector3.new(0.07, 0.07, 0.07)
+                spark.part.Color = Color3.fromRGB(255, 205, 100)
+                local offset =
+                    Vector3.new(math.random(-10, 10) / 100, math.random(-10, 10) / 100, math.random(-10, 10) / 100)
+                spark.part.CFrame = CFrame.new(hitPosition + offset)
+                local lifetimeMarker = Instance.new("Attachment")
+                lifetimeMarker.Name = "SparkLifetime"
+                lifetimeMarker.Parent = spark.part
+                Debris:AddItem(lifetimeMarker, 0.3)
+                scheduleEffectRelease(spark, 0.3)
+            end
+        end
+    end
+    if Config.Net.Debug then
+        print(string.format("[ls][client][effects] active=%d", activeEffects))
+    end
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
+        recoilKick = recoilKick + (viewSetting("Recoil") or 0.8)
+        createShotEffects()
+    end
+end)
+
+ShotResult.OnClientEvent:Connect(function(result)
+    if not result.hit then
+        return
+    end
+    hitMarkerGeneration = hitMarkerGeneration + 1
+    local generation = hitMarkerGeneration
+    for _, frame in ipairs(hitMarkerFrames) do
+        frame.Visible = true
+    end
+    task.delay(0.12, function()
+        if generation == hitMarkerGeneration then
+            for _, frame in ipairs(hitMarkerFrames) do
+                frame.Visible = false
+            end
+        end
+    end)
 end)
 
 local function axis(positive, negative)
