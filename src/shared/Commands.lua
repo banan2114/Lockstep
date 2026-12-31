@@ -12,7 +12,7 @@ Commands.BUTTON_FIRE = 4
 Commands.BUTTON_ALT = 8
 
 local TICK = 64
-local WINDOW = 96
+local WINDOW = 8
 local MAX_BATCH = 16
 local HISTORY = 192
 local QUANT = 32767
