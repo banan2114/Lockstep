@@ -62,6 +62,52 @@ Config.View = {
     Recoil = 0.8,
 }
 
+Config.Map = {
+    Enabled = true,
+    HalfSize = 200,
+    Floor = { Size = { 400, 1, 400 }, Position = { 0, -0.5, 0 } },
+    Walls = {
+        { Size = { 400, 40, 4 }, Position = { 0, 20, -198 } },
+        { Size = { 400, 40, 4 }, Position = { 0, 20, 198 } },
+        { Size = { 4, 40, 400 }, Position = { -198, 20, 0 } },
+        { Size = { 4, 40, 400 }, Position = { 198, 20, 0 } },
+    },
+    Covers = {
+        {
+            Size = { 20, 10, 20 },
+            Positions = {
+                { -100, 5, -100 },
+                { 100, 5, -100 },
+                { -100, 5, 100 },
+                { 100, 5, 100 },
+            },
+        },
+        {
+            Size = { 30, 8, 6 },
+            Positions = {
+                { -60, 4, 0 },
+                { 60, 4, 0 },
+                { 0, 4, -60 },
+                { 0, 4, 60 },
+            },
+        },
+    },
+    SpawnSize = { 6, 1, 6 },
+    SpawnPoints = {
+        { Team = 1, Position = { -170, 0.5, -170 } },
+        { Team = 2, Position = { 170, 0.5, 170 } },
+    },
+    Stairs = {
+        Size = { 6, 1, 5 },
+        Positions = {
+            { -90, 0.5, 0 },
+            { -84, 1.5, 0 },
+            { -78, 2.5, 0 },
+            { -72, 3.5, 0 },
+        },
+    },
+}
+
 Config.Match = {
     RoundTime = 115,
     FreezeTime = 5,

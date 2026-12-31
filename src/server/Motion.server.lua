@@ -7,6 +7,8 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
+local Map = require(script.Parent.Map)
+Map.create(Config)
 local Commands = require(Core.Commands)
 local CmdQueue = require(Core.CmdQueue)
 local CmdPump = require(Core.CmdPump)
