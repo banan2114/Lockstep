@@ -1,5 +1,5 @@
 -- Deterministic packet-delay/loss stand for the live Commands -> Pipeline -> Sim path.
--- It models D-21's independent server clock, future command window and client throttling.
+-- It models independent clocks, prediction history, reconciliation replay and packet loss.
 
 local Config = dofile("src/shared/Config.lua")
 local Commands = dofile("src/shared/Commands.lua")
@@ -31,6 +31,9 @@ end
 function Vector:Dot(other)
     return self.X * other.X + self.Y * other.Y + self.Z * other.Z
 end
+function Vector:Lerp(other, alpha)
+    return self + (other - self) * alpha
+end
 Vector.__index = function(self, key)
     if key == "Magnitude" then
         return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
@@ -61,10 +64,11 @@ local server = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = tru
 local pending = {}
 local packets = {}
 local clientCommands = {}
-local clientStatesByCommandCount = { [0] = { pos = client.pos, vel = client.vel, grounded = client.grounded, yaw = 0 } }
+local clientHistory = { [0] = { pos = client.pos, vel = client.vel } }
+local serverHistory = { [0] = { pos = server.pos, vel = server.vel } }
 local clientTick, serverTick, serverSimTick, serverLastTick = 0, 0, 0, 0
 local serverTickRef, simTickRef = 0, 0
-local maxBacklog = 0
+local maxBacklog, predErrMax = 0, 0
 local sendAccum = 0
 local sentPackets, acceptedPackets, rejectedPackets, lostPackets = 0, 0, 0, 0
 local partialAcceptedPackets, staleCommands = 0, 0
@@ -76,6 +80,45 @@ local randomState = 2632
 local function randomUnit()
     randomState = (randomState * 48271) % 2147483647
     return randomState / 2147483647
+end
+
+local function clamp(value, lower, upper)
+    return math.min(math.max(value, lower), upper)
+end
+
+local function saveHistory(history, commandTick, state)
+    history[commandTick % Config.Net.History] = { pos = state.pos, vel = state.vel }
+end
+
+local function reconcile(prediction, history, queued, snap)
+    local confirmed = snap.simTick
+    local index = confirmed % Config.Net.History
+    local confirmedState = history[index]
+    local error_ = confirmedState and (confirmedState.pos - snap.pos).Magnitude or (prediction.pos - snap.pos).Magnitude
+
+    if error_ > Config.Net.SnapDistance then
+        local replay = {}
+        for _, cmd in ipairs(queued) do
+            if cmd[1] > confirmed then
+                replay[#replay + 1] = cmd
+            end
+        end
+        prediction.pos = snap.pos
+        prediction.vel = snap.vel or prediction.vel
+        history[index] = { pos = prediction.pos, vel = prediction.vel }
+        for _, cmd in ipairs(replay) do
+            Sim.step(prediction, cmd, { cfg = Config, trace = trace })
+            saveHistory(history, cmd[1], prediction)
+        end
+        return replay, error_
+    end
+
+    if not confirmedState then
+        confirmedState = { pos = prediction.pos, vel = prediction.vel }
+        history[index] = confirmedState
+    end
+    confirmedState.pos = confirmedState.pos:Lerp(snap.pos, clamp(error_ / Config.Net.SnapDistance, 0, 1) * 0.35)
+    return queued, error_
 end
 
 for frame = 1, 600 do
@@ -93,6 +136,14 @@ for frame = 1, 600 do
         if clientTick < simTickRef then
             clientTick = simTickRef
         end
+        local confirmedState = serverHistory[simTickRef % Config.Net.History] or server
+        local queued, error_ = reconcile(client, clientHistory, pending, {
+            simTick = simTickRef,
+            pos = confirmedState.pos,
+            vel = confirmedState.vel,
+        })
+        pending = queued
+        predErrMax = math.max(predErrMax, error_)
     end
     local function clientStep()
         if clientTick >= simTickRef + Config.Net.MaxFutureTicks then
@@ -103,12 +154,7 @@ for frame = 1, 600 do
         clientCommands[clientTick] = cmd
         pending[#pending + 1] = cmd
         Sim.step(client, cmd, { cfg = Config, trace = trace })
-        clientStatesByCommandCount[clientTick] = {
-            pos = client.pos,
-            vel = client.vel,
-            grounded = client.grounded,
-            yaw = client.yaw,
-        }
+        saveHistory(clientHistory, clientTick, client)
     end
     clientStep()
     clientStep() -- deterministic faster client clock exercises the simulation-tick throttle
@@ -184,6 +230,7 @@ for frame = 1, 600 do
     for _, serverCommand in ipairs(result.commands) do
         Sim.step(server, serverCommand, { cfg = Config, trace = trace })
         serverSimTick = serverSimTick + 1
+        saveHistory(serverHistory, serverSimTick, server)
     end
 
     maxBacklog = math.max(maxBacklog, serverLastTick - serverSimTick)
@@ -201,19 +248,52 @@ end
 local inFlightPackets = #packets
 local receivedPackets = sentPackets - lostPackets - inFlightPackets
 local rejectPercent = receivedPackets > 0 and (rejectedPackets / receivedPackets) * 100 or 0
-local comparableClient = clientStatesByCommandCount[serverSimTick]
+local comparableClient = clientHistory[serverSimTick % Config.Net.History]
+local comparableServer = serverHistory[serverSimTick % Config.Net.History]
 local finalComparableMatch = comparableClient ~= nil
-    and server.pos.X == comparableClient.pos.X
-    and server.pos.Y == comparableClient.pos.Y
-    and server.pos.Z == comparableClient.pos.Z
+    and comparableServer ~= nil
+    and comparableServer.pos.X == comparableClient.pos.X
+    and comparableServer.pos.Y == comparableClient.pos.Y
+    and comparableServer.pos.Z == comparableClient.pos.Z
+
+-- An isolated hard-resync fixture verifies replay without inflating network pred_err_max.
+local replayClient = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+local replayServer = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+local replayHistory = {}
+local replayCommands = {}
+local replayServerHistory = {}
+for commandTick = 1, 3 do
+    local cmd = { commandTick, 1, 0, 0, 0 }
+    replayCommands[#replayCommands + 1] = cmd
+    Sim.step(replayClient, cmd, { cfg = Config, trace = trace })
+    Sim.step(replayServer, cmd, { cfg = Config, trace = trace })
+    saveHistory(replayHistory, commandTick, replayClient)
+    saveHistory(replayServerHistory, commandTick, replayServer)
+end
+local replayConfirmed = 1
+local replayIndex = replayConfirmed % Config.Net.History
+replayHistory[replayIndex].pos = replayHistory[replayIndex].pos + vec(Config.Net.SnapDistance + 1, 0, 0)
+local replayPending, replayError = reconcile(replayClient, replayHistory, { replayCommands[2], replayCommands[3] }, {
+    simTick = replayConfirmed,
+    pos = replayServerHistory[replayIndex].pos,
+    vel = replayServerHistory[replayIndex].vel,
+})
+local replayMatch = replayError > Config.Net.SnapDistance
+    and #replayPending == 2
+    and replayClient.pos.X == replayServer.pos.X
+    and replayClient.pos.Y == replayServer.pos.Y
+    and replayClient.pos.Z == replayServer.pos.Z
+finalComparableMatch = finalComparableMatch and replayMatch
+
 local rejectPass = rejectPercent <= 1
 local medianPass = medianGap <= 3
 local backlogPass = maxBacklog <= 16
+local predErrPass = predErrMax <= 1.0
 local partialPass = partialAcceptedPackets > 0 and staleCommands > 0
 
 print(
     string.format(
-        "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f backlog=%d final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s backlog_ok=%s",
+        "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f backlog=%d pred_err_max=%.3f final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s backlog_ok=%s pred_err_ok=%s",
         sentPackets,
         acceptedPackets,
         rejectedPackets,
@@ -221,13 +301,15 @@ print(
         rejectPercent,
         medianGap,
         maxBacklog,
+        predErrMax,
         tostring(finalComparableMatch),
         partialAcceptedPackets,
         staleCommands,
         tostring(continuousClockPass),
         tostring(rejectPass),
         tostring(medianPass),
-        tostring(backlogPass)
+        tostring(backlogPass),
+        tostring(predErrPass)
     )
 )
 if
@@ -235,6 +317,7 @@ if
     or not rejectPass
     or not medianPass
     or not backlogPass
+    or not predErrPass
     or not finalComparableMatch
     or not partialPass
 then

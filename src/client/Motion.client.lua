@@ -23,11 +23,12 @@ local character, root
 local bodyOffset = 3
 local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded = false }
 local tick = 0
-local serverTickRef = 0
 local simTickRef = 0
 local pending = {}
+local history = {}
+local lastSnapshotError = 0
 local ducking = false
-local snapTick, snapPos, corr, lastRej, resync = 0, nil, 0, "-", 0
+local corr, lastRej, resync = 0, "-", 0
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -38,6 +39,10 @@ local function trace(origin, dir)
         return nil
     end
     return { position = result.Position, normal = result.Normal, distance = result.Distance }
+end
+
+local function rememberPrediction(commandTick)
+    history[commandTick % Config.Net.History] = { pos = pred.pos, vel = pred.vel }
 end
 
 local function onCharacter(newCharacter)
@@ -51,6 +56,7 @@ local function onCharacter(newCharacter)
         end
         pred.pos = root.Position - Vector3.new(0, bodyOffset, 0)
     end
+    history = {}
 end
 
 player.CharacterAdded:Connect(onCharacter)
@@ -104,6 +110,7 @@ RunService.Heartbeat:Connect(function(dt)
             local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw) }
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
+            rememberPrediction(tick)
 
             while #pending > Config.Net.MaxBatch * 2 do
                 table.remove(pending, 1)
@@ -114,17 +121,16 @@ RunService.Heartbeat:Connect(function(dt)
         if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
             print(
                 string.format(
-                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d resync=%d sim=%d",
+                    "[ls][client] tick=%d sim=%d lead=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d resync=%d",
                     tick,
-                    snapTick or 0,
-                    tick - (snapTick or 0),
-                    (pred.pos - (snapPos or pred.pos)).Magnitude,
-                    corr or 0,
-                    lastRej or "-",
+                    simTickRef,
+                    tick - simTickRef,
+                    lastSnapshotError,
+                    corr,
+                    lastRej,
                     #pending,
                     dropped,
-                    resync or 0,
-                    simTickRef
+                    resync
                 )
             )
         end
@@ -153,18 +159,18 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
-    serverTickRef = snap.serverTick or serverTickRef
     simTickRef = snap.simTick or simTickRef
+    local confirmed = snap.simTick or simTickRef
+    local historyIndex = confirmed % Config.Net.History
+    local confirmedState = history[historyIndex]
+    local error_ = confirmedState and (confirmedState.pos - snap.pos).Magnitude or (pred.pos - snap.pos).Magnitude
+    lastSnapshotError = error_
 
     if snap.reject then
-        -- Сервер отклонил команды: сохраняем часы, чистим pending и исправляем позицию.
-        if Config.Net.Debug then
-            snapTick = serverTickRef
-            snapPos = snap.pos
-            lastRej = snap.reject
-        end
+        lastRej = snap.reject
         pred.pos = snap.pos
         pending = {}
+        history[historyIndex] = { pos = snap.pos, vel = pred.vel }
         return
     end
 
@@ -172,20 +178,31 @@ Snapshot.OnClientEvent:Connect(function(snap)
         tick = simTickRef
     end
 
-    if Config.Net.Debug then
-        snapTick = serverTickRef
-        snapPos = snap.pos
-    end
-    local error_ = (pred.pos - snap.pos).Magnitude
     if error_ > Config.Net.SnapDistance then
-        if Config.Net.Debug then
-            corr = corr + 1
+        corr = corr + 1
+        resync = resync + 1
+
+        local replay = {}
+        for _, cmd in ipairs(pending) do
+            if cmd[1] > confirmed then
+                replay[#replay + 1] = cmd
+            end
         end
+        pending = replay
+
         pred.pos = snap.pos
         pred.vel = snap.vel or pred.vel
-        pending = {}
+        history[historyIndex] = { pos = pred.pos, vel = pred.vel }
+        for _, cmd in ipairs(pending) do
+            Sim.step(pred, cmd, { cfg = Config, trace = trace })
+            rememberPrediction(cmd[1])
+        end
     else
-        -- мягкая коррекция: подтягиваем предсказание к истине, не дёргая камеру
-        pred.pos = pred.pos:Lerp(snap.pos, math.clamp(error_ / Config.Net.SnapDistance, 0, 1) * 0.35)
+        if not confirmedState then
+            confirmedState = { pos = pred.pos, vel = pred.vel }
+            history[historyIndex] = confirmedState
+        end
+        confirmedState.pos =
+            confirmedState.pos:Lerp(snap.pos, math.clamp(error_ / Config.Net.SnapDistance, 0, 1) * 0.35)
     end
 end)
