@@ -42,7 +42,7 @@ local function trace(origin, dir)
 end
 
 local function rememberPrediction(commandTick)
-    history[commandTick % Config.Net.History] = { pos = pred.pos, vel = pred.vel }
+    history[commandTick % Config.Net.History] = { pos = pred.pos, vel = pred.vel, tick = commandTick }
 end
 
 local function onCharacter(newCharacter)
@@ -167,6 +167,10 @@ Snapshot.OnClientEvent:Connect(function(snap)
     local error_ = confirmedState and (confirmedState.pos - snap.pos).Magnitude or (pred.pos - snap.pos).Magnitude
     lastSnapshotError = error_
 
+    if confirmedState and confirmedState.tick and confirmedState.tick ~= confirmed then
+        print(string.format("[ls][client][stale] confirmed=%d entryTick=%d", confirmed, confirmedState.tick))
+    end
+
     if snap.reject then
         lastRej = snap.reject
         pred.pos = snap.pos
@@ -182,12 +186,16 @@ Snapshot.OnClientEvent:Connect(function(snap)
     if error_ > Config.Net.SnapDistance then
         print(
             string.format(
-                "[ls][client][resync] tick=%d sim=%d err=%.2f atTick=%s vel=%.2f pending=%d",
+                "[ls][client][resync] tick=%d sim=%d err=%.2f atTick=%s entryTick=%s entryVel=%.2f vel=%.2f velSrv=%.2f ground=%s pending=%d",
                 tick,
                 simTickRef,
                 error_,
-                tostring(history[historyIndex] ~= nil),
+                tostring(confirmedState ~= nil),
+                tostring(confirmedState and confirmedState.tick or "-"),
+                confirmedState and confirmedState.vel and confirmedState.vel.Magnitude or -1,
                 (pred.vel or Vector3.zero).Magnitude,
+                (snap.vel and snap.vel.Magnitude) or -1,
+                tostring(pred.grounded),
                 #pending
             )
         )
