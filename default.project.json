@@ -2,6 +2,67 @@
   "name": "lockstep",
   "tree": {
     "$className": "DataModel",
+    "Workspace": {
+      "Baseplate": {
+        "$className": "Part",
+        "$properties": {
+          "Size": [512, 20, 512],
+          "Position": [0, -10, 0],
+          "Anchored": true,
+          "CanCollide": true,
+          "Material": "Grass"
+        }
+      },
+      "SpawnLocation": {
+        "$className": "SpawnLocation",
+        "$properties": {
+          "Size": [12, 1, 12],
+          "Position": [0, 0.5, 0],
+          "Anchored": true,
+          "CanCollide": true,
+          "Neutral": true
+        }
+      },
+      "Cover": {
+        "$className": "Folder",
+        "CoverNorthEast": {
+          "$className": "Part",
+          "$properties": {
+            "Size": [8, 8, 8],
+            "Position": [20, 4, 20],
+            "Anchored": true,
+            "CanCollide": true
+          }
+        },
+        "CoverNorthWest": {
+          "$className": "Part",
+          "$properties": {
+            "Size": [8, 8, 8],
+            "Position": [-20, 4, 20],
+            "Anchored": true,
+            "CanCollide": true
+          }
+        },
+        "CoverSouthEast": {
+          "$className": "Part",
+          "$properties": {
+            "Size": [8, 8, 8],
+            "Position": [20, 4, -20],
+            "Anchored": true,
+            "CanCollide": true
+          }
+        },
+        "CoverSouthWest": {
+          "$className": "Part",
+          "$properties": {
+            "Size": [8, 8, 8],
+            "Position": [-20, 4, -20],
+            "Anchored": true,
+            "CanCollide": true
+          }
+        }
+      }
+    },
     "ReplicatedStorage": {
       "Lockstep": { "$path": "src/shared" },
       "Net": {

@@ -58,9 +58,43 @@ local function onCharacter(player, character)
         return
     end
 
+    local deadline = os.clock() + 5
+    local wake = Instance.new("BindableEvent")
+    local ancestryChanged = false
+    local timedOut = false
+    local connection = character.AncestryChanged:Connect(function()
+        ancestryChanged = true
+        wake:Fire()
+    end)
+    local timeoutTask = task.delay(5, function()
+        timedOut = true
+        wake:Fire()
+    end)
+    while not character:IsDescendantOf(workspace) and not timedOut do
+        if os.clock() >= deadline then
+            timedOut = true
+            break
+        end
+        if not ancestryChanged then
+            wake.Event:Wait()
+        end
+        ancestryChanged = false
+    end
+    connection:Disconnect()
+    if not timedOut then
+        task.cancel(timeoutTask)
+    end
+    wake:Destroy()
+    if not character:IsDescendantOf(workspace) then
+        return
+    end
+
     -- ключевое: клиент не владеет телом и не двигает его физикой
-    hrp:SetNetworkOwner(nil)
     hrp.Anchored = true
+    local ownerOk, err = pcall(hrp.SetNetworkOwner, hrp, nil)
+    if not ownerOk then
+        warn("network owner не снят: " .. tostring(err))
+    end
     humanoid.WalkSpeed = 0
     humanoid.JumpPower = 0
     humanoid.AutoRotate = false
