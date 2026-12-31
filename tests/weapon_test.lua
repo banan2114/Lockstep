@@ -10,23 +10,50 @@ local function check(name, condition)
     end
 end
 
-local config = { MagSize = 30, Reserve = 90, ReloadTicks = 160, FireCooldownTicks = 8, Damage = 25, HeadMultiplier = 4 }
+local config = Config.Weapon
 local weapon = Weapon.new(config)
-check("starts with configured ammo", weapon.magazine == 30 and weapon.reserve == 90)
-check("fire consumes one round", Weapon.fire(weapon, 1, config) and weapon.magazine == 29)
-check("fire cooldown is tick-based", not Weapon.fire(weapon, 8, config) and Weapon.fire(weapon, 9, config))
+check(
+    "starts with configured ammo",
+    weapon.magazine == Config.Weapon.MagSize and weapon.reserve == Config.Weapon.Reserve
+)
+check("fire consumes one round", Weapon.fire(weapon, 1, config) and weapon.magazine == Config.Weapon.MagSize - 1)
+local cooldownReadyTick = 1 + Config.Weapon.FireCooldownTicks
+check(
+    "fire cooldown is tick-based",
+    not Weapon.fire(weapon, cooldownReadyTick - 1, config) and Weapon.fire(weapon, cooldownReadyTick, config)
+)
 weapon.magazine = 1
-check("last round starts auto reload", Weapon.fire(weapon, 20, config) and weapon.reloadCompleteTick == 180)
-check("cannot fire while auto-reloading", not Weapon.fire(weapon, 21, config))
-Weapon.advance(weapon, 179, config)
-check("auto reload waits full tick duration", weapon.magazine == 0 and weapon.reloadCompleteTick == 180)
-Weapon.advance(weapon, 180, config)
-check("auto reload transfers reserve on due tick", weapon.magazine == 30 and weapon.reserve == 60)
+local autoReloadTick = 20
+local autoReloadCompleteTick = autoReloadTick + Config.Weapon.ReloadTicks
+check(
+    "last round starts auto reload",
+    Weapon.fire(weapon, autoReloadTick, config) and weapon.reloadCompleteTick == autoReloadCompleteTick
+)
+check("cannot fire while auto-reloading", not Weapon.fire(weapon, autoReloadTick + 1, config))
+Weapon.advance(weapon, autoReloadCompleteTick - 1, config)
+check(
+    "auto reload waits full tick duration",
+    weapon.magazine == 0 and weapon.reloadCompleteTick == autoReloadCompleteTick
+)
+Weapon.advance(weapon, autoReloadCompleteTick, config)
+check(
+    "auto reload transfers reserve on due tick",
+    weapon.magazine == Config.Weapon.MagSize and weapon.reserve == Config.Weapon.Reserve - Config.Weapon.MagSize
+)
 weapon.magazine = 10
-check("manual reload starts", Weapon.beginReload(weapon, 200, config) and weapon.reloadCompleteTick == 360)
-check("duplicate reload is rejected", not Weapon.beginReload(weapon, 201, config))
-Weapon.advance(weapon, 360, config)
-check("manual reload fills only missing rounds", weapon.magazine == 30 and weapon.reserve == 40)
+local manualReloadTick = 200
+local manualReloadCompleteTick = manualReloadTick + Config.Weapon.ReloadTicks
+check(
+    "manual reload starts",
+    Weapon.beginReload(weapon, manualReloadTick, config) and weapon.reloadCompleteTick == manualReloadCompleteTick
+)
+check("duplicate reload is rejected", not Weapon.beginReload(weapon, manualReloadTick + 1, config))
+Weapon.advance(weapon, manualReloadCompleteTick, config)
+check(
+    "manual reload fills only missing rounds",
+    weapon.magazine == Config.Weapon.MagSize
+        and weapon.reserve == Config.Weapon.Reserve - Config.Weapon.MagSize - (Config.Weapon.MagSize - 10)
+)
 weapon.magazine = 0
 weapon.reserve = 0
 check(
@@ -35,12 +62,15 @@ check(
 )
 check(
     "head multiplier applies to configured base damage",
-    Weapon.damage(true, config) == 100 and Weapon.damage(false, config) == 25
+    Weapon.damage(true, config) == Config.Weapon.Damage * Config.Weapon.HeadMultiplier
+        and Weapon.damage(false, config) == Config.Weapon.Damage
 )
 Weapon.reset(weapon, config, true)
 check(
     "respawn reset restores loadout",
-    weapon.magazine == 30 and weapon.reserve == 90 and weapon.reloadCompleteTick == nil
+    weapon.magazine == Config.Weapon.MagSize
+        and weapon.reserve == Config.Weapon.Reserve
+        and weapon.reloadCompleteTick == nil
 )
 
 print(string.format("weapon: %d ok, %d fail", pass, fail))

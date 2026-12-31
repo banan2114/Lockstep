@@ -11,6 +11,7 @@ local Map = require(script.Parent.Map)
 local Match = require(Core.Match)
 local Weapon = require(Core.Weapon)
 local Spread = require(Core.Spread)
+local Hitboxes = require(Core.Hitboxes)
 Map.create(Config)
 Players.CharacterAutoLoads = false
 local Commands = require(Core.Commands)
@@ -61,6 +62,7 @@ local function newState()
         respawnAtTick = matchState.respawnAtTick,
         respawnLoading = false,
         weapon = matchState.weapon,
+        armorDurability = Config.Armor.PlateDurability,
         lastFireTick = -math.huge,
     }
 end
@@ -84,6 +86,7 @@ local function sendSnapshot(player, st, snapshot)
     snapshot.alive = st.alive
     snapshot.kills = st.kills
     snapshot.deaths = st.deaths
+    snapshot.armorDurability = st.armorDurability
     snapshot.respawnAtTick = st.respawnAtTick
     if st.weapon then
         snapshot.ammo = st.weapon.magazine
@@ -194,6 +197,7 @@ local function onCharacter(player, character)
     end
     st.vel = Vector3.zero
     st.grounded = false
+    st.armorDurability = Config.Armor.PlateDurability
     st.trace = traceFor(character)
     st.spawnPending = true
 end
@@ -314,6 +318,9 @@ local function processShot(player, st, cmd)
         halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
         headOffset = combat.HeadOffset,
         headHalf = combat.HeadHalf,
+        intersect = function(sample, rayOrigin, rayDirection, range)
+            return Hitboxes.intersect(rayOrigin, rayDirection, sample, combat.Hitboxes, range, LagComp.rayBox)
+        end,
         los = function(rayOrigin, hitPoint)
             local exclusions = {}
             for otherPlayer in pairs(state) do
@@ -334,34 +341,24 @@ local function processShot(player, st, cmd)
     local targetState = target and state[target]
     local healthAfter = "-"
     local damage = 0
-    if targetState and targetState.alive and targetState.humanoid and targetState.health > 0 then
+    local armorType = "none"
+    local armorRoll = "-"
+    local armorDurability = targetState and targetState.armorDurability or 0
+    if targetState and targetState.alive and targetState.humanoid and targetState.health > 0 and result.zone then
         local humanoid = targetState.humanoid
-        local sample = combatHistory:sampleAt(target, rewind)
-        local headshot = false
-        if sample then
-            local bodyDistance = LagComp.rayBox(
-                origin,
-                direction,
-                combat.Range,
-                sample.pos + Vector3.new(0, combat.HitHalfY, 0),
-                sample.yaw,
-                combat.HitHalfX,
-                combat.HitHalfY,
-                combat.HitHalfZ
-            )
-            local headDistance = LagComp.rayBox(
-                origin,
-                direction,
-                combat.Range,
-                sample.pos + Vector3.new(0, combat.HeadOffset, 0),
-                sample.yaw,
-                combat.HeadHalf,
-                combat.HeadHalf,
-                combat.HeadHalf
-            )
-            headshot = headDistance ~= nil and (bodyDistance == nil or headDistance < bodyDistance)
-        end
-        damage = math.min(Weapon.damage(headshot, Config.Weapon), targetState.health)
+        local damageResult = Hitboxes.applyDamage(
+            { zone = result.zone, distance = result.dist, armored = result.armored },
+            cmd[8],
+            Config.Weapon.Damage,
+            targetState.armorDurability,
+            Config.Armor,
+            Config.Weapon
+        )
+        targetState.armorDurability = damageResult.durability
+        armorDurability = damageResult.durability
+        armorType = damageResult.armor
+        armorRoll = damageResult.armorRoll or "-"
+        damage = math.min(damageResult.damage, targetState.health)
         local killed = Match.damage(targetState, damage, st.serverTick, Config)
         humanoid.Health = targetState.health
         healthAfter = targetState.health
@@ -375,12 +372,21 @@ local function processShot(player, st, cmd)
         target = nil
     end
 
-    ShotResult:FireClient(player, { shooter = player, hit = target ~= nil, damage = damage })
+    ShotResult:FireClient(player, {
+        shooter = player,
+        hit = target ~= nil,
+        damage = damage,
+        zone = target and result.zone or nil,
+        distance = result.dist,
+        armor = armorType,
+        armorRoll = armorRoll,
+        durability = armorDurability,
+    })
 
     local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%.1f health=%s zone=%s armor=%s roll=%s dur=%.1f origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
             player.Name,
             target and target.Name or "-",
             commandTick,
@@ -388,6 +394,10 @@ local function processShot(player, st, cmd)
             result.dist or -1,
             damage,
             tostring(healthAfter),
+            target and result.zone or "-",
+            armorType,
+            tostring(armorRoll),
+            armorDurability,
             origin.X,
             origin.Y,
             origin.Z,

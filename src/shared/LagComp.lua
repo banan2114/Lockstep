@@ -236,33 +236,47 @@ function LagComp.resolve(history, shooterId, rewindTick, origin, direction, opti
     local halfX, halfY, halfZ = extents(opts.halfExtents or { 0, 0, 0 })
     local headHalf = opts.headHalf or 0.8
     local range = opts.range or math.huge
-    local bestTarget, bestDistance
+    local bestTarget, bestDistance, bestHitbox
 
     for _, targetId in ipairs(history:ids()) do
         if targetId ~= shooterId then
             local sample = history:sampleAt(targetId, confirmedTick)
             if sample and sample.alive ~= false then
-                local bodyCenter = offsetPosition(sample.pos, halfY)
-                local bodyDistance =
-                    LagComp.rayBox(origin, direction, range, bodyCenter, sample.yaw, halfX, halfY, halfZ)
-                local headCenter = offsetPosition(sample.pos, opts.headOffset or 0)
-                local headDistance =
-                    LagComp.rayBox(origin, direction, range, headCenter, sample.yaw, headHalf, headHalf, headHalf)
-                local distance = bodyDistance
-                if headDistance ~= nil and (distance == nil or headDistance < distance) then
-                    distance = headDistance
+                local hitbox
+                local distance
+                if opts.intersect then
+                    hitbox = opts.intersect(sample, origin, direction, range)
+                    distance = hitbox and hitbox.distance or nil
+                else
+                    local bodyCenter = offsetPosition(sample.pos, halfY)
+                    local bodyDistance =
+                        LagComp.rayBox(origin, direction, range, bodyCenter, sample.yaw, halfX, halfY, halfZ)
+                    local headCenter = offsetPosition(sample.pos, opts.headOffset or 0)
+                    local headDistance =
+                        LagComp.rayBox(origin, direction, range, headCenter, sample.yaw, headHalf, headHalf, headHalf)
+                    distance = bodyDistance
+                    if headDistance ~= nil and (distance == nil or headDistance < distance) then
+                        distance = headDistance
+                    end
                 end
                 if distance ~= nil and distance <= range and (bestDistance == nil or distance < bestDistance) then
                     local blocked = opts.los and opts.los(origin, pointOnRay(origin, direction, distance), shooterId)
                     if blocked ~= true then
-                        bestTarget, bestDistance = targetId, distance
+                        bestTarget, bestDistance, bestHitbox = targetId, distance, hitbox
                     end
                 end
             end
         end
     end
 
-    return { targetId = bestTarget, tick = confirmedTick, dist = bestDistance, rejected = false }
+    return {
+        targetId = bestTarget,
+        tick = confirmedTick,
+        dist = bestDistance,
+        zone = bestHitbox and bestHitbox.zone or nil,
+        armored = bestHitbox and bestHitbox.armored or false,
+        rejected = false,
+    }
 end
 
 return LagComp

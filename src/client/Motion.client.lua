@@ -245,6 +245,12 @@ local hudScore = makeHudLabel("Score", UDim2.fromOffset(240, 32), UDim2.fromScal
 local hudDeath = makeHudLabel("Death", UDim2.fromScale(0.5, 0.1), UDim2.fromScale(0.5, 0.45), Vector2.new(0.5, 0.5))
 hudDeath.Text = ""
 hudDeath.Visible = false
+local hudDebug = makeHudLabel("CombatDebug", UDim2.fromOffset(360, 36), UDim2.new(0, 18, 0, 42), Vector2.new(0, 0))
+hudDebug.TextSize = 14
+hudDebug.Text = "F3: combat debug"
+hudDebug.Visible = false
+local debugOverlayEnabled = false
+local lastShotDebugText = "F3: combat debug"
 local reloadBar = Instance.new("Frame")
 reloadBar.Name = "ReloadBar"
 reloadBar.Size = UDim2.fromOffset(180, 8)
@@ -460,6 +466,11 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees, shotOri
 end
 
 UserInputService.InputBegan:Connect(function(input, processed)
+    if input.KeyCode == Enum.KeyCode.F3 and not processed then
+        debugOverlayEnabled = not debugOverlayEnabled
+        hudDebug.Visible = debugOverlayEnabled
+        hudDebug.Text = lastShotDebugText
+    end
     if input.KeyCode == Enum.KeyCode.R and not processed then
         reloadPending = true
     end
@@ -471,6 +482,20 @@ UserInputService.InputBegan:Connect(function(input, processed)
 end)
 
 ShotResult.OnClientEvent:Connect(function(result)
+    local distance = result.distance and string.format("%.1f", result.distance) or "-"
+    local armorRoll = result.armorRoll and tostring(result.armorRoll) or "-"
+    local durability = result.durability and string.format("%.1f", result.durability) or "-"
+    lastShotDebugText = string.format(
+        "ZONE %s · %s studs · %s roll %s · plate dur %s",
+        result.zone or "MISS",
+        distance,
+        result.armor or "none",
+        armorRoll,
+        durability
+    )
+    if debugOverlayEnabled then
+        hudDebug.Text = lastShotDebugText
+    end
     if not result.hit then
         return
     end
