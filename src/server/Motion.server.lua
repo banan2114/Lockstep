@@ -11,6 +11,8 @@ local Map = require(script.Parent.Map)
 local Match = require(Core.Match)
 local Weapon = require(Core.Weapon)
 local Spread = require(Core.Spread)
+local Recoil = require(Core.Recoil)
+local View = require(Core.View)
 local Hitboxes = require(Core.Hitboxes)
 Map.create(Config)
 Players.CharacterAutoLoads = false
@@ -62,6 +64,7 @@ local function newState()
         respawnAtTick = matchState.respawnAtTick,
         respawnLoading = false,
         weapon = matchState.weapon,
+        recoil = Recoil.newState(),
         armorDurability = Config.Armor.PlateDurability,
         lastFireTick = -math.huge,
     }
@@ -95,10 +98,11 @@ local function sendSnapshot(player, st, snapshot)
         snapshot.reloadCompleteTick = st.weapon.reloadCompleteTick
         snapshot.nextFireTick = st.weapon.nextFireTick
         snapshot.lastShotTick = st.weapon.lastShotTick
-        snapshot.recoilPitch = st.weapon.recoilPitch
-        snapshot.recoilYaw = st.weapon.recoilYaw
-        snapshot.lastSpreadTick = st.weapon.lastSpreadTick
     end
+    snapshot.recoilPitch = st.recoil.pitch
+    snapshot.recoilYaw = st.recoil.yaw
+    snapshot.recoilLastShotTick = st.recoil.lastShotTick
+    snapshot.recoilUpdateTick = st.recoil.lastUpdateTick
     if st.spawnPending then
         snapshot.spawn = true
         st.spawnPending = false
@@ -174,6 +178,16 @@ local function onCharacter(player, character)
     end
 
     character:SetAttribute("Parked", true)
+    local function disableRigCollision(instance)
+        if instance:IsA("BasePart") then
+            instance.CanCollide = false
+            instance.CanQuery = false
+        end
+    end
+    for _, descendant in ipairs(character:GetDescendants()) do
+        disableRigCollision(descendant)
+    end
+    character.DescendantAdded:Connect(disableRigCollision)
     st.root = hrp
     st.humanoid = humanoid
     local spawnPoints = Map.spawnPoints or {}
@@ -198,6 +212,7 @@ local function onCharacter(player, character)
     st.vel = Vector3.zero
     st.grounded = false
     st.armorDurability = Config.Armor.PlateDurability
+    Recoil.reset(st.recoil)
     st.trace = traceFor(character)
     st.spawnPending = true
 end
@@ -281,37 +296,39 @@ local function processShot(player, st, cmd)
         return
     end
     st.lastFireTick = commandTick
-    local horizontalSpeed = Vector3.new(st.vel.X, 0, st.vel.Z).Magnitude
-    local spreadOffset = Spread.calculate(
-        cmd[8],
-        { moving = horizontalSpeed > 0, ducked = st.ducked },
-        Config.Weapon.Spread,
-        st.weapon,
-        commandTick
-    )
+    local movement = Spread.movementFromVelocity(st.vel, st.ducked)
+    local spreadOffset = Spread.calculate(cmd[8], movement, Config.Weapon.Spread, commandTick)
+    Recoil.fire(st.recoil, cmd[8], commandTick, Config.Weapon)
+    local directionYaw = (cmd[5] or 0) + spreadOffset.yaw
+    local directionPitch = (cmd[6] or 0) + spreadOffset.pitch
+    local unitDirection = View.direction(directionYaw, directionPitch)
+    local direction = Vector3.new(unitDirection.x, unitDirection.y, unitDirection.z)
 
     local combat = Config.Combat
     local rawView = cmd[7] == nil and commandTick or cmd[7]
     local rewind, clampFlag = LagComp.clampViewTick(cmd[7], commandTick, combat.MaxUnlagTicks)
+    local badRewind = rewind > commandTick or commandTick - rewind > combat.MaxUnlagTicks
+    local badRewindField = badRewind and " badrewind=1" or ""
     local own = combatHistory:sampleAt(player, rewind)
     if not own then
         print(
             string.format(
-                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-history clamp=%d rawView=%d hist=%d origin=na/na/na",
+                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- spread=%.2f dir=%.2f/%.2f rej=no-history clamp=%d rawView=%d hist=%d origin=na/na/na%s",
                 player.Name,
                 commandTick,
                 rewind,
+                spreadOffset.magnitude,
+                directionYaw,
+                directionPitch,
                 clampFlag,
                 rawView,
-                historyTickCount(commandTick)
+                historyTickCount(commandTick),
+                badRewindField
             )
         )
         return
     end
 
-    local yaw = math.rad((cmd[5] or 0) + spreadOffset.yaw)
-    local pitch = math.rad((cmd[6] or 0) + spreadOffset.pitch)
-    local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
     local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
     local result = LagComp.resolve(combatHistory, player, rewind, origin, direction, {
         range = combat.Range,
@@ -383,10 +400,9 @@ local function processShot(player, st, cmd)
         durability = armorDurability,
     })
 
-    local rewindWarning = result.tick ~= commandTick and " rewind!=cmd" or ""
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%.1f health=%s zone=%s armor=%s roll=%s dur=%.1f origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%.1f health=%s zone=%s armor=%s roll=%s dur=%.1f spread=%.2f dir=%.2f/%.2f origin=%.1f/%.1f/%.1f hist=%d clamp=%d rawView=%d%s",
             player.Name,
             target and target.Name or "-",
             commandTick,
@@ -398,13 +414,16 @@ local function processShot(player, st, cmd)
             armorType,
             tostring(armorRoll),
             armorDurability,
+            spreadOffset.magnitude,
+            directionYaw,
+            directionPitch,
             origin.X,
             origin.Y,
             origin.Z,
             historyTickCount(commandTick),
             clampFlag,
             rawView,
-            rewindWarning
+            badRewindField
         )
     )
 end
@@ -415,6 +434,7 @@ local function applyCommand(player, st, cmd)
         return
     end
 
+    Recoil.advance(st.recoil, cmd[1], Config.Weapon, Config.Net.Tick)
     Weapon.advance(st.weapon, cmd[1], Config.Weapon)
     local buttons = cmd[4] or 0
     if math.floor(buttons / Commands.BUTTON_RELOAD) % 2 == 1 then

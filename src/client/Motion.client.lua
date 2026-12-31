@@ -17,6 +17,8 @@ local Bodies = require(Core.Bodies)
 local Interp = require(Core.Interp)
 local Weapon = require(Core.Weapon)
 local Spread = require(Core.Spread)
+local Recoil = require(Core.Recoil)
+local View = require(Core.View)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
@@ -40,8 +42,14 @@ local reloadPending = false
 local firePending = false
 local pendingShotSeed = nil
 local clientWeapon = Weapon.new(Config.Weapon)
-local clientSpreadState = Spread.newState()
-local predictedShots = {}
+local clientRecoilState = Recoil.newState()
+local predictedRecoilShots = {}
+local bodyVisibilityAccumulator = 0
+local spreadDebugAccumulator = 0
+local latestSpreadInfo = Spread.calculate(0, {}, Config.Weapon.Spread, 0)
+local latestSpreadSeed = 0
+local latestSpreadViewTick = 0
+local latestSpreadCommandTick = 0
 local corr, lastRej, resync = 0, "-", 0
 local worldSnapshots = Interp.new(8)
 local latestWorldTick = 0
@@ -49,7 +57,7 @@ local bodyFolder = Instance.new("Folder")
 bodyFolder.Name = "Bodies"
 bodyFolder.Parent = workspace
 local bodyModels = {}
-local viewYaw, viewPitch, recoilKick = 0, 0, 0
+local viewYaw, viewPitch = 0, 0
 local settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
 local camera = workspace.CurrentCamera
 
@@ -95,6 +103,19 @@ local function onCharacter(newCharacter)
         pred.pos = root.Position - Vector3.new(0, bodyOffset, 0)
     end
     history = {}
+    predictedRecoilShots = {}
+    Recoil.reset(clientRecoilState)
+end
+
+local function hideOwnFirstPersonCharacter()
+    if not character then
+        return
+    end
+    for _, descendant in ipairs(character:GetDescendants()) do
+        if descendant:IsA("BasePart") or descendant:IsA("Decal") or descendant:IsA("Texture") then
+            descendant.LocalTransparencyModifier = 1
+        end
+    end
 end
 
 local function makeBodyPart(model, name, size, color, transparency)
@@ -251,6 +272,14 @@ hudDebug.Text = "F3: combat debug"
 hudDebug.Visible = false
 local debugOverlayEnabled = false
 local lastShotDebugText = "F3: combat debug"
+local spreadDebugEnabled = viewSetting("DebugSpread") ~= false
+local hudSpreadDebug =
+    makeHudLabel("SpreadDebug", UDim2.fromOffset(440, 66), UDim2.new(1, -18, 0, 42), Vector2.new(1, 0))
+hudSpreadDebug.TextSize = 14
+hudSpreadDebug.TextXAlignment = Enum.TextXAlignment.Right
+hudSpreadDebug.TextYAlignment = Enum.TextYAlignment.Top
+hudSpreadDebug.Text = "spread 0.00°  recoil 0.00° / 0.00°\nspeed 0.0  state stand\nseed 0  view 0  cmd 0"
+hudSpreadDebug.Visible = spreadDebugEnabled
 local reloadBar = Instance.new("Frame")
 reloadBar.Name = "ReloadBar"
 reloadBar.Size = UDim2.fromOffset(180, 8)
@@ -382,35 +411,40 @@ local function scheduleEffectRelease(record, lifetime)
     end)
 end
 
+UserInputService.MouseIconEnabled = false
 UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 UserInputService.InputChanged:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseMovement then
         local sensitivity = viewSetting("Sens") or 1
-        viewYaw = (viewYaw - input.Delta.X * sensitivity * 0.002 + math.pi) % (math.pi * 2) - math.pi
-        viewPitch = math.clamp(viewPitch - input.Delta.Y * sensitivity * 0.002, -89, 89)
+        local yawDelta = math.deg(input.Delta.X * sensitivity * 0.002)
+        local pitchDelta = math.deg(input.Delta.Y * sensitivity * 0.002)
+        viewYaw = (viewYaw - yawDelta + 180) % 360 - 180
+        viewPitch = View.clampPitch(viewPitch - pitchDelta, Config.View)
     end
 end)
 UserInputService.WindowFocusReleased:Connect(function()
     UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+    UserInputService.MouseIconEnabled = false
 end)
 UserInputService.WindowFocused:Connect(function()
+    UserInputService.MouseIconEnabled = false
     UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 end)
 
-local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees, shotOrigin)
+local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees)
     camera = workspace.CurrentCamera
     if not camera then
         return
     end
-    local origin = shotOrigin or camera.CFrame.Position
-    local yaw = math.rad(yawDegrees + spreadOffset.yaw)
-    local pitch = math.rad(pitchDegrees + spreadOffset.pitch)
-    local look = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
-    local direction = look * Config.Combat.Range
-    local aimFrame = CFrame.new(origin) * CFrame.Angles(0, yaw, 0) * CFrame.Angles(pitch, 0, 0)
+    local origin = camera.CFrame.Position + camera.CFrame.LookVector * 0.8
+    local look = View.direction(yawDegrees + spreadOffset.yaw, pitchDegrees + spreadOffset.pitch)
+    local direction = Vector3.new(look.x, look.y, look.z) * Config.Combat.Range
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     local exclusions = { bodyFolder, viewModel }
+    if character then
+        exclusions[#exclusions + 1] = character
+    end
     for _, otherPlayer in ipairs(Players:GetPlayers()) do
         if otherPlayer.Character then
             exclusions[#exclusions + 1] = otherPlayer.Character
@@ -419,7 +453,7 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees, shotOri
     params.FilterDescendantsInstances = exclusions
     local rayResult = workspace:Raycast(origin, direction, params)
     local hitPosition = rayResult and rayResult.Position or origin + direction
-    local muzzle = aimFrame * CFrame.new(0.42, -0.42, -1.0)
+    local muzzle = camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
 
     local flash = acquireEffect("flash")
     if flash then
@@ -435,10 +469,10 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees, shotOri
 
     local tracer = acquireEffect("tracer")
     if tracer then
-        local length = (hitPosition - muzzle.Position).Magnitude
+        local length = (hitPosition - origin).Magnitude
         tracer.part.Size = Vector3.new(0.035, 0.035, math.max(length, 0.05))
         tracer.part.Color = Color3.fromRGB(255, 235, 145)
-        tracer.part.CFrame = CFrame.lookAt((muzzle.Position + hitPosition) * 0.5, hitPosition)
+        tracer.part.CFrame = CFrame.lookAt((origin + hitPosition) * 0.5, hitPosition)
         scheduleEffectRelease(tracer, 0.04)
     end
 
@@ -471,11 +505,14 @@ UserInputService.InputBegan:Connect(function(input, processed)
         hudDebug.Visible = debugOverlayEnabled
         hudDebug.Text = lastShotDebugText
     end
+    if input.KeyCode == Enum.KeyCode.F4 and not processed then
+        spreadDebugEnabled = not spreadDebugEnabled
+        hudSpreadDebug.Visible = spreadDebugEnabled
+    end
     if input.KeyCode == Enum.KeyCode.R and not processed then
         reloadPending = true
     end
     if input.UserInputType == Enum.UserInputType.MouseButton1 and not processed then
-        recoilKick = recoilKick + (viewSetting("Recoil") or 0.8)
         pendingShotSeed = nextRandomSeed()
         firePending = true
     end
@@ -533,11 +570,6 @@ RunService.Heartbeat:Connect(function(dt)
         return
     end
 
-    -- Углы камеры принадлежат клиенту; pitch уже включает визуальную отдачу.
-    local yaw = viewYaw
-    local pitch = math.clamp(viewPitch + recoilKick, -89, 89)
-    pred.yaw = yaw
-
     local fwd = axis(Enum.KeyCode.W, Enum.KeyCode.S)
     local str = axis(Enum.KeyCode.D, Enum.KeyCode.A)
     local buttons = 0
@@ -552,6 +584,10 @@ RunService.Heartbeat:Connect(function(dt)
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
+            Recoil.advance(clientRecoilState, tick, Config.Weapon, Config.Net.Tick)
+            local commandYawDegrees = (viewYaw + clientRecoilState.yaw + 180) % 360 - 180
+            local commandPitchDegrees = View.clampPitch(viewPitch + clientRecoilState.pitch, Config.View)
+            pred.yaw = math.rad(commandYawDegrees)
             local commandButtons = buttons
             local randomSeed = firePending and pendingShotSeed or nextRandomSeed()
             Weapon.advance(clientWeapon, tick, Config.Weapon)
@@ -568,22 +604,40 @@ RunService.Heartbeat:Connect(function(dt)
                 tick,
                 math.max(0, Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks))
             )
-            local cmd = Commands.build(tick, fwd, str, commandButtons, math.deg(yaw), pitch, viewTick, randomSeed)
+            local cmd = Commands.build(
+                tick,
+                fwd,
+                str,
+                commandButtons,
+                commandYawDegrees,
+                commandPitchDegrees,
+                viewTick,
+                randomSeed
+            )
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)
             if shotFired then
-                local horizontalSpeed = Vector3.new(pred.vel.X, 0, pred.vel.Z).Magnitude
-                local movement = { moving = horizontalSpeed > 0, ducked = pred.ducked }
-                local spreadOffset =
-                    Spread.calculate(randomSeed, movement, Config.Weapon.Spread, clientSpreadState, tick)
-                predictedShots[tick] = { seed = randomSeed, moving = movement.moving, ducked = movement.ducked }
-                local historical = history[viewTick % Config.Net.History]
-                local shotOrigin = pred.pos + Vector3.new(0, Config.Combat.EyeHeight, 0)
-                if historical and historical.tick == viewTick then
-                    shotOrigin = historical.pos + Vector3.new(0, Config.Combat.EyeHeight, 0)
+                local movement = Spread.movementFromVelocity(pred.vel, pred.ducked)
+                local spreadOffset = Spread.calculate(randomSeed, movement, Config.Weapon.Spread, tick)
+                latestSpreadInfo = spreadOffset
+                latestSpreadSeed = randomSeed
+                latestSpreadViewTick = viewTick
+                latestSpreadCommandTick = tick
+                predictedRecoilShots[tick] = { seed = randomSeed }
+                if Config.Net.Debug then
+                    print(
+                        string.format(
+                            "[ls][client][shot] spread=%.2f recoilP=%.2f recoilY=%.2f pitch=%.2f",
+                            spreadOffset.magnitude,
+                            clientRecoilState.pitch,
+                            clientRecoilState.yaw,
+                            cmd[6]
+                        )
+                    )
                 end
-                createShotEffects(spreadOffset, cmd[5], cmd[6], shotOrigin)
+                createShotEffects(spreadOffset, cmd[5], cmd[6])
+                Recoil.fire(clientRecoilState, randomSeed, tick, Config.Weapon)
             end
             if firePending then
                 firePending = false
@@ -632,15 +686,40 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 RunService.RenderStepped:Connect(function(dt)
+    bodyVisibilityAccumulator = bodyVisibilityAccumulator + dt
+    if bodyVisibilityAccumulator >= 0.2 then
+        bodyVisibilityAccumulator = 0
+        hideOwnFirstPersonCharacter()
+    end
+    if spreadDebugEnabled then
+        spreadDebugAccumulator = spreadDebugAccumulator + dt
+        if spreadDebugAccumulator >= 0.1 then
+            spreadDebugAccumulator = 0
+            local debugState, debugSpeed = Spread.movementStateFromVelocity(pred.vel, pred.ducked)
+            hudSpreadDebug.Text = string.format(
+                "spread %.2f°  recoil %.2f° / %.2f°\nspeed %.1f  state %s\nseed %s  view %d  cmd %d",
+                latestSpreadInfo.magnitude,
+                clientRecoilState.pitch,
+                clientRecoilState.yaw,
+                debugSpeed,
+                debugState,
+                tostring(latestSpreadSeed),
+                latestSpreadViewTick,
+                latestSpreadCommandTick
+            )
+        end
+    else
+        spreadDebugAccumulator = 0
+    end
     camera = workspace.CurrentCamera
     if camera then
         camera.CameraType = Enum.CameraType.Scriptable
         camera.FieldOfView = viewSetting("Fov") or 90
-        recoilKick = recoilKick * math.exp(-dt * 8)
-        local effectivePitch = math.clamp(viewPitch + recoilKick, -89, 89)
+        local effectiveYaw = viewYaw + clientRecoilState.yaw
+        local effectivePitch = View.clampPitch(viewPitch + clientRecoilState.pitch, Config.View)
         local eyeHeight = pred.ducked and Config.Move.DuckEyeHeight or Config.Combat.EyeHeight
         local eye = pred.pos + Vector3.new(0, eyeHeight, 0)
-        camera.CFrame = CFrame.new(eye) * CFrame.Angles(0, viewYaw, 0) * CFrame.Angles(math.rad(effectivePitch), 0, 0)
+        camera.CFrame = CFrame.new(eye) * CFrame.fromEulerAnglesYXZ(math.rad(effectivePitch), math.rad(effectiveYaw), 0)
 
         local size = viewSetting("CrosshairSize") or 6
         local gap = viewSetting("CrosshairGap") or 4
@@ -712,34 +791,42 @@ RunService.RenderStepped:Connect(function(dt)
     end
 end)
 
-Snapshot.OnClientEvent:Connect(function(snap)
-    updateHud(snap)
-    if snap.recoilPitch ~= nil then
-        clientSpreadState.recoilPitch = snap.recoilPitch
-        clientSpreadState.recoilYaw = snap.recoilYaw or 0
-        clientSpreadState.lastSpreadTick = snap.lastSpreadTick
-        local confirmedTick = snap.simTick or 0
-        for shotTick in pairs(predictedShots) do
-            if shotTick <= confirmedTick then
-                predictedShots[shotTick] = nil
-            end
-        end
-        local replayTicks = {}
-        for shotTick in pairs(predictedShots) do
+local function reconcileRecoil(snapshot)
+    if snapshot.recoilPitch == nil then
+        return
+    end
+    clientRecoilState.pitch = snapshot.recoilPitch
+    clientRecoilState.yaw = snapshot.recoilYaw or 0
+    clientRecoilState.lastShotTick = snapshot.recoilLastShotTick
+    clientRecoilState.lastUpdateTick = snapshot.recoilUpdateTick or snapshot.simTick or 0
+    local confirmedTick = snapshot.recoilUpdateTick or snapshot.simTick or 0
+    if snapshot.spawn then
+        predictedRecoilShots = {}
+        return
+    end
+
+    local replayTicks = {}
+    for shotTick in pairs(predictedRecoilShots) do
+        if shotTick <= confirmedTick then
+            predictedRecoilShots[shotTick] = nil
+        else
             replayTicks[#replayTicks + 1] = shotTick
         end
-        table.sort(replayTicks)
-        for _, shotTick in ipairs(replayTicks) do
-            local shot = predictedShots[shotTick]
-            Spread.calculate(
-                shot.seed,
-                { moving = shot.moving, ducked = shot.ducked },
-                Config.Weapon.Spread,
-                clientSpreadState,
-                shotTick
-            )
-        end
     end
+    table.sort(replayTicks)
+    for _, shotTick in ipairs(replayTicks) do
+        local shot = predictedRecoilShots[shotTick]
+        Recoil.advance(clientRecoilState, shotTick, Config.Weapon, Config.Net.Tick)
+        Recoil.fire(clientRecoilState, shot.seed, shotTick, Config.Weapon)
+    end
+    if tick > (clientRecoilState.lastUpdateTick or 0) then
+        Recoil.advance(clientRecoilState, tick, Config.Weapon, Config.Net.Tick)
+    end
+end
+
+Snapshot.OnClientEvent:Connect(function(snap)
+    updateHud(snap)
+    reconcileRecoil(snap)
     if snap.entities then
         local entities = {}
         for _, entity in ipairs(snap.entities) do
@@ -757,7 +844,7 @@ Snapshot.OnClientEvent:Connect(function(snap)
         Interp.push(worldSnapshots, { simTick = latestWorldTick, entities = entities })
     end
     if snap.spawn then
-        predictedShots = {}
+        predictedRecoilShots = {}
         pred.pos = snap.pos
         pred.vel = snap.vel or Vector3.zero
         pending = {}

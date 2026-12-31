@@ -69,11 +69,15 @@ Config.Weapon = {
     HeadMultiplier = 4,
     ZoneMultipliers = { Head = 4, Neck = 1.5, Thorax = 1.15, Stomach = 1, Pelvis = 0.9, Arm = 0.75, Legs = 0.65 },
     Falloff = { StartDistance = 75, EndDistance = 300, MinMultiplier = 0.45 },
+    RecoilPitch = 0.8,
+    RecoilYaw = 0.25,
+    RecoilMaxPitch = 6.0,
+    RecoilMaxYaw = 3.0,
+    RecoilRecovery = 12.0,
+    RecoilResetTicks = 32,
     Spread = {
         StandPellets = 1,
         SpreadDegrees = { Stand = 0.6, Move = 2.4, Duck = 0.3 },
-        RecoilPitch = 0.8,
-        RecoilYaw = 0.25,
     },
 }
 
@@ -88,12 +92,14 @@ Config.View = {
     BodyMaxDist = 500,
     Fov = 90,
     Sens = 1.0,
+    PitchMin = -89,
+    PitchMax = 89,
+    DebugSpread = true,
     CrosshairSize = 6,
     CrosshairGap = 4,
     CrosshairThickness = 2,
     CrosshairColor = { 1, 1, 1 },
     ViewmodelOn = true,
-    Recoil = 0.8,
 }
 
 Config.Map = {
