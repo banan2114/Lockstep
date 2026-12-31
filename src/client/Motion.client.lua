@@ -163,7 +163,7 @@ Snapshot.OnClientEvent:Connect(function(snap)
         pred.pos = snap.pos
         pred.vel = snap.vel or Vector3.zero
         pending = {}
-        tick = snap.tick
+        tick = math.max(tick, snap.tick)
         return
     end
 
@@ -178,7 +178,7 @@ Snapshot.OnClientEvent:Connect(function(snap)
         end
         pred.pos = snap.pos
         pred.vel = snap.vel or pred.vel
-        tick = snap.tick
+        tick = math.max(tick, snap.tick)
         pending = {}
     else
         -- мягкая коррекция: подтягиваем предсказание к истине, не дёргая камеру
