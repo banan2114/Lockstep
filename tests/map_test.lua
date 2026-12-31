@@ -117,14 +117,7 @@ local function mockInstance(className)
     end
     return object
 end
-local frameMeta
-frameMeta = {
-    __mul = function()
-        return setmetatable({}, frameMeta)
-    end,
-}
-local mockRuntime
-mockRuntime = {
+local mockRuntime = {
     Instance = { new = mockInstance },
     Vector3 = {
         new = function(x, y, z)
@@ -134,14 +127,6 @@ mockRuntime = {
     Color3 = {
         new = function(r, g, b)
             return { r = r, g = g, b = b }
-        end,
-    },
-    CFrame = {
-        new = function()
-            return setmetatable({}, frameMeta)
-        end,
-        Angles = function()
-            return setmetatable({}, frameMeta)
         end,
     },
     PhysicalProperties = {
@@ -168,10 +153,10 @@ mockRuntime = {
             return mockLighting
         end,
     },
-    print = function(line)
-        mockRuntime.log = line
-    end,
 }
+mockRuntime.print = function(line)
+    mockRuntime.log = line
+end
 local mockedResult = mapBuilder.create(Config, mockRuntime)
 check("Map.create builds arena despite failing Lighting assignment", mockedResult.parts >= 60)
 check("Map.create logs lighting_ok=false and the error", mockRuntime.log:find("lighting_ok=false", 1, true) ~= nil)

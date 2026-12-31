@@ -14,12 +14,8 @@ local function makePart(parent, definition, layout, runtime)
     local part = runtime.Instance.new(className)
     part.Name = definition.Name
     part.Size = vector(definition.Size, runtime)
-    part.CFrame = runtime.CFrame.new(vector(definition.Position, runtime))
-        * runtime.CFrame.Angles(
-            math.rad(definition.Orientation[1]),
-            math.rad(definition.Orientation[2]),
-            math.rad(definition.Orientation[3])
-        )
+    part.Position = vector(definition.Position, runtime)
+    part.Orientation = vector(definition.Orientation, runtime)
     part.Anchored = true
     part.CanCollide = true
     part.CanQuery = true
@@ -96,7 +92,6 @@ function Map.create(config, testRuntime)
         runtime.Instance = runtime.Instance or Instance
         runtime.Vector3 = runtime.Vector3 or Vector3
         runtime.Color3 = runtime.Color3 or Color3
-        runtime.CFrame = runtime.CFrame or CFrame
         runtime.PhysicalProperties = runtime.PhysicalProperties or PhysicalProperties
         runtime.Enum = runtime.Enum or Enum
         runtime.workspace = runtime.workspace or workspace
