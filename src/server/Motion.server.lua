@@ -159,7 +159,9 @@ Motion.OnServerEvent:Connect(function(player, batch)
         return
     end -- молча: спам не должен доходить до симуляции
 
-    local result, reason = st.pipe:submit(batch, { lastTick = st.lastTick, serverTick = st.lastApplied })
+    -- Anchor the MaxFutureTicks window at the highest client tick already accepted.
+    local result, reason =
+        st.pipe:submit(batch, { lastTick = st.lastTick, serverTick = math.max(st.lastApplied, st.lastTick) })
     if not result then
         -- отказ не «наказывает», а откатывает: клиент получит снапшот и встанет на истину
         if Config.Net.Debug then

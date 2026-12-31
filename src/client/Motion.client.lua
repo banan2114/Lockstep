@@ -11,6 +11,7 @@ local ContextActionService = game:GetService("ContextActionService")
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
 local Config = require(Core.Config)
 local Commands = require(Core.Commands)
+local MaxFutureTicks = Config.Net.MaxFutureTicks or Commands.limits().WINDOW
 local Sim = require(Core.Sim)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
@@ -25,7 +26,7 @@ local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded
 local tick = 0
 local pending = {}
 local ducking = false
-local snapTick, snapPos, corr, lastRej
+local snapTick, snapPos, corr, lastRej, resync
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -54,6 +55,7 @@ local function onCharacter(newCharacter)
         snapPos = pred.pos
         corr = 0
         lastRej = "-"
+        resync = 0
     end
 end
 
@@ -116,7 +118,7 @@ RunService.Heartbeat:Connect(function(dt)
         if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
             print(
                 string.format(
-                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d",
+                    "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d dropped=%d resync=%d",
                     tick,
                     snapTick or 0,
                     tick - (snapTick or 0),
@@ -124,7 +126,8 @@ RunService.Heartbeat:Connect(function(dt)
                     corr or 0,
                     lastRej or "-",
                     #pending,
-                    dropped
+                    dropped,
+                    resync or 0
                 )
             )
         end
@@ -153,6 +156,18 @@ RunService.Heartbeat:Connect(function(dt)
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
+    local gap = tick - snap.tick
+    if gap > MaxFutureTicks * 2 then
+        pred.pos = snap.pos
+        pred.vel = snap.vel or pred.vel
+        pred.yaw = pred.yaw
+        tick = snap.tick
+        pending = {}
+        if Config.Net.Debug then
+            resync = (resync or 0) + 1
+        end
+    end
+
     if snap.reject then
         -- сервер не принял батч: синхронизируемся и чистим очередь
         if Config.Net.Debug then
