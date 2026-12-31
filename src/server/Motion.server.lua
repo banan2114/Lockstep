@@ -37,6 +37,7 @@ local function newState()
         pipe = pipe,
         lastTick = 0,
         lastApplied = 0,
+        serverTick = 0,
         held = { 0, 0, 0, 0 },
         batches = {}, -- окно для рейт-лимита
         root = nil,
@@ -159,9 +160,7 @@ Motion.OnServerEvent:Connect(function(player, batch)
         return
     end -- молча: спам не должен доходить до симуляции
 
-    -- Anchor the MaxFutureTicks window at the highest client tick already accepted.
-    local result, reason =
-        st.pipe:submit(batch, { lastTick = st.lastTick, serverTick = math.max(st.lastApplied, st.lastTick) })
+    local result, reason = st.pipe:submit(batch, { lastTick = st.lastTick, serverTick = st.serverTick })
     if not result then
         -- отказ не «наказывает», а откатывает: клиент получит снапшот и встанет на истину
         if Config.Net.Debug then
@@ -169,11 +168,21 @@ Motion.OnServerEvent:Connect(function(player, batch)
             st.lastRej = reason
             st.snap = (st.snap or 0) + 1
         end
-        Snapshot:FireClient(player, { tick = st.lastApplied, pos = st.pos, vel = st.vel, reject = reason })
+        Snapshot:FireClient(player, {
+            serverTick = st.serverTick,
+            simTick = st.lastApplied,
+            pos = st.pos,
+            vel = st.vel,
+            reject = reason,
+        })
         return
     end
 
-    st.lastTick = math.max(st.lastTick, batch[#batch][1])
+    for _, cmd in ipairs(batch) do
+        if type(cmd) == "table" and type(cmd[1]) == "number" then
+            st.lastTick = math.max(st.lastTick, cmd[1])
+        end
+    end
     if Config.Net.Debug then
         st.acc = (st.acc or 0) + result.accepted
         st.drop = (st.drop or 0) + result.dropped
@@ -200,18 +209,6 @@ local function applyCommand(player, st, cmd)
 
     if st.root and st.root.Parent then
         st.root.CFrame = CFrame.new(st.pos + Vector3.new(0, st.bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
-    end
-
-    if st.lastApplied % Config.Net.SnapshotEvery == 0 then
-        if Config.Net.Debug then
-            st.snap = st.snap + 1
-        end
-        Snapshot:FireClient(player, {
-            tick = st.lastApplied,
-            pos = st.pos,
-            vel = st.vel,
-            grounded = st.grounded,
-        })
     end
 
     if Config.Net.Debug and st.lastApplied % Config.Net.LogEvery == 0 then
@@ -253,9 +250,22 @@ RunService.Heartbeat:Connect(function(dt)
     local steps = 0
     while accumulator >= DT and steps < 4 do
         for player, st in pairs(state) do
+            st.serverTick = st.serverTick + 1
             local r = st.pipe:tick()
             for _, cmd in ipairs(r.commands) do
                 applyCommand(player, st, cmd)
+            end
+            if st.serverTick % Config.Net.SnapshotEvery == 0 then
+                if Config.Net.Debug then
+                    st.snap = (st.snap or 0) + 1
+                end
+                Snapshot:FireClient(player, {
+                    serverTick = st.serverTick,
+                    simTick = st.lastApplied,
+                    pos = st.pos,
+                    vel = st.vel,
+                    grounded = st.grounded,
+                })
             end
         end
         accumulator = accumulator - DT

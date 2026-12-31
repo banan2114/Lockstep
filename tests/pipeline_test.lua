@@ -201,7 +201,7 @@ check(
     "invalid backward and future ticks reject without queueing",
     initialAccepted ~= nil
         and backward == nil
-        and string.find(backwardReason, "<=", 1, true) ~= nil
+        and backwardReason == "batch: all stale"
         and tooFar == nil
         and string.find(tooFarReason, "tick too far ahead", 1, true) ~= nil
         and invalidQueue.size == 1
@@ -309,6 +309,57 @@ check(
         and string.find(missingCommandsErr, "commands is required", 1, true) ~= nil
         and not missingTickbaseOk
         and string.find(missingTickbaseErr, "tickbase is required", 1, true) ~= nil
+)
+
+local stalePipeline, staleQueue = newStack(8, 8)
+local staleState = { lastTick = 5, serverTick = 100 }
+local partialStale = stalePipeline:submit({ command(4), command(6), command(7) }, staleState)
+check(
+    "mixed stale batch accepts only fresh commands",
+    partialStale ~= nil
+        and partialStale.stale == 1
+        and partialStale.accepted == 2
+        and staleQueue.size == 2
+        and stalePipeline.stats.stale == 1
+)
+staleState.lastTick = 7
+local allStale, allStaleReason = stalePipeline:submit({ command(5), command(6), command(7) }, staleState)
+check(
+    "all-stale batch returns the specific rejection",
+    allStale == nil
+        and allStaleReason == "batch: all stale"
+        and stalePipeline.stats.stale == 4
+        and stalePipeline.stats.rejected == 1
+)
+local staleStatsWriteOk = pcall(function()
+    stalePipeline.stats.stale = 0
+end)
+check("stale stats are read-only", not staleStatsWriteOk)
+
+local staleGapPipeline, staleGapQueue = newStack(8, 8)
+local staleGapResult, staleGapReason = staleGapPipeline:submit(
+    { command(4), command(6), command(40) },
+    { lastTick = 5, serverTick = 100 }
+)
+check(
+    "fresh commands retain MAX_GAP validation after stale filtering",
+    staleGapResult == nil
+        and string.find(staleGapReason, "gap too big", 1, true) ~= nil
+        and staleGapPipeline.stats.stale == 1
+        and staleGapQueue.size == 0
+)
+
+local staleFuturePipeline, staleFutureQueue = newStack(8, 8)
+local staleFutureResult, staleFutureReason = staleFuturePipeline:submit(
+    { command(4), command(109) },
+    { lastTick = 5, serverTick = 100 }
+)
+check(
+    "fresh commands retain future-window validation after stale filtering",
+    staleFutureResult == nil
+        and string.find(staleFutureReason, "tick too far ahead", 1, true) ~= nil
+        and staleFuturePipeline.stats.stale == 1
+        and staleFutureQueue.size == 0
 )
 
 local readonlyPipeline = newStack(8, 8)

@@ -1,0 +1,231 @@
+-- Deterministic packet-delay/loss stand for the live Commands -> Pipeline -> Sim path.
+-- It models D-21's independent server clock, future command window and client throttling.
+
+local Config = dofile("src/shared/Config.lua")
+local Commands = dofile("src/shared/Commands.lua")
+local CmdQueue = dofile("src/shared/CmdQueue.lua")
+local CmdPump = dofile("src/shared/CmdPump.lua")
+local Tickbase = dofile("src/shared/Tickbase.lua")
+local Pipeline = dofile("src/shared/Pipeline.lua")
+local Sim = dofile("src/shared/Sim.lua")
+
+local Vector = {}
+Vector.__index = Vector
+local function vec(x, y, z)
+    return setmetatable({ X = x, Y = y, Z = z }, Vector)
+end
+function Vector.__add(a, b)
+    return vec(a.X + b.X, a.Y + b.Y, a.Z + b.Z)
+end
+function Vector.__sub(a, b)
+    return vec(a.X - b.X, a.Y - b.Y, a.Z - b.Z)
+end
+function Vector.__mul(a, b)
+    if type(a) == "number" then
+        return vec(a * b.X, a * b.Y, a * b.Z)
+    elseif type(b) == "number" then
+        return vec(a.X * b, a.Y * b, a.Z * b)
+    end
+    return vec(a.X * b.X, a.Y * b.Y, a.Z * b.Z)
+end
+function Vector:Dot(other)
+    return self.X * other.X + self.Y * other.Y + self.Z * other.Z
+end
+Vector.__index = function(self, key)
+    if key == "Magnitude" then
+        return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+    end
+    return Vector[key]
+end
+-- selene: allow(unscoped_variables, unused_variable)
+Vector3 = { new = vec, zero = vec(0, 0, 0) }
+
+local function trace(origin, direction)
+    local endY = origin.Y + direction.Y
+    if direction.Y < 0 and origin.Y > 0 and endY <= 0 then
+        return {
+            position = vec(origin.X, 0, origin.Z),
+            normal = vec(0, 1, 0),
+            distance = origin.Y,
+        }
+    end
+    return nil
+end
+
+local queue = CmdQueue.new({ maxDepth = 64 })
+local pump = CmdPump.new({ maxPerTick = Config.Net.MaxProcessPerTick, queue = queue })
+local tickbase = Tickbase.new({ maxAllowed = Config.Net.MaxProcessPerTick })
+local pipeline = Pipeline.new({ commands = Commands, queue = queue, pump = pump, tickbase = tickbase })
+local client = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+local server = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+local pending = {}
+local packets = {}
+local clientCommands = {}
+local clientStatesByCommandCount = { [0] = { pos = client.pos, vel = client.vel, grounded = client.grounded, yaw = 0 } }
+local clientTick, serverTick, serverSimTick, serverLastTick = 0, 0, 0, 0
+local serverTickRef = 0
+local sendAccum = 0
+local sentPackets, acceptedPackets, rejectedPackets, lostPackets = 0, 0, 0, 0
+local partialAcceptedPackets, staleCommands = 0, 0
+local gapSamples = {}
+local continuousClockPass = true
+
+-- Deterministic network jitter/loss; same seed gives the same stand metrics.
+local randomState = 2632
+local function randomUnit()
+    randomState = (randomState * 48271) % 2147483647
+    return randomState / 2147483647
+end
+
+for frame = 1, 600 do
+    serverTick = serverTick + 1 -- continuous server clock, even when the command queue is empty
+    if serverTick ~= frame then
+        continuousClockPass = false
+    end
+
+    -- Snapshots arrive every eight ticks, three ticks late, and advance the client clock forward.
+    local snapshotTick = math.max(0, serverTick - 3)
+    if serverTick % Config.Net.SnapshotEvery == 0 then
+        serverTickRef = math.max(serverTickRef, snapshotTick)
+        if clientTick < snapshotTick then
+            clientTick = snapshotTick
+        end
+    end
+    local function clientStep()
+        if clientTick >= serverTickRef + Config.Net.MaxFutureTicks then
+            return
+        end
+        clientTick = clientTick + 1
+        local cmd = { clientTick, 1, 1, 0, 0 }
+        clientCommands[clientTick] = cmd
+        pending[#pending + 1] = cmd
+        Sim.step(client, cmd, { cfg = Config, trace = trace })
+        clientStatesByCommandCount[clientTick] = {
+            pos = client.pos,
+            vel = client.vel,
+            grounded = client.grounded,
+            yaw = client.yaw,
+        }
+    end
+    clientStep()
+    if frame % 8 == 0 then
+        clientStep() -- deterministic client/server clock drift used to exercise the throttle
+    end
+
+    sendAccum = sendAccum + 1 / Config.Net.Tick
+    if sendAccum >= 1 / 20 then
+        sendAccum = sendAccum - 1 / 20
+        if #pending > 0 then
+            local batch = {}
+            -- Retransmit one prior tick: it must be filtered stale without dropping fresh input.
+            if serverLastTick > 0 and clientCommands[serverLastTick] then
+                batch[#batch + 1] = clientCommands[serverLastTick]
+            end
+            for _, cmd in ipairs(pending) do
+                batch[#batch + 1] = cmd
+            end
+            pending = {}
+            sentPackets = sentPackets + 1
+            if randomUnit() < 0.02 then
+                lostPackets = lostPackets + 1
+                for _, cmd in ipairs(batch) do
+                    if type(cmd) == "table" and type(cmd[1]) == "number" and cmd[1] > serverLastTick then
+                        pending[#pending + 1] = cmd
+                    end
+                end
+            else
+                packets[#packets + 1] = {
+                    batch = batch,
+                    sentAt = frame,
+                    dueAt = frame + 1 + math.floor(randomUnit() * 2),
+                }
+            end
+        end
+    end
+
+    -- Deliver due packets in arrival order, allowing partially stale batches.
+    local arrived = {}
+    for i = #packets, 1, -1 do
+        if packets[i].dueAt <= frame then
+            arrived[#arrived + 1] = table.remove(packets, i)
+        end
+    end
+    table.sort(arrived, function(a, b)
+        if a.dueAt == b.dueAt then
+            return a.sentAt < b.sentAt
+        end
+        return a.dueAt < b.dueAt
+    end)
+    for _, packet in ipairs(arrived) do
+        local result = pipeline:submit(packet.batch, {
+            lastTick = serverLastTick,
+            serverTick = serverTick,
+        })
+        if result then
+            acceptedPackets = acceptedPackets + 1
+            staleCommands = staleCommands + (result.stale or 0)
+            if result.stale > 0 then
+                partialAcceptedPackets = partialAcceptedPackets + 1
+            end
+            for _, cmd in ipairs(packet.batch) do
+                if type(cmd) == "table" and type(cmd[1]) == "number" then
+                    serverLastTick = math.max(serverLastTick, cmd[1])
+                end
+            end
+        else
+            rejectedPackets = rejectedPackets + 1
+        end
+    end
+
+    local result = pipeline:tick()
+    for _, serverCommand in ipairs(result.commands) do
+        Sim.step(server, serverCommand, { cfg = Config, trace = trace })
+        serverSimTick = serverSimTick + 1
+    end
+
+    gapSamples[#gapSamples + 1] = math.abs(clientTick - serverSimTick)
+end
+
+table.sort(gapSamples)
+local medianGap
+if #gapSamples % 2 == 0 then
+    medianGap = (gapSamples[#gapSamples / 2] + gapSamples[#gapSamples / 2 + 1]) / 2
+else
+    medianGap = gapSamples[math.floor(#gapSamples / 2) + 1]
+end
+
+local inFlightPackets = #packets
+local receivedPackets = sentPackets - lostPackets - inFlightPackets
+local rejectPercent = receivedPackets > 0 and (rejectedPackets / receivedPackets) * 100 or 0
+local comparableClient = clientStatesByCommandCount[serverSimTick]
+local finalComparableMatch = comparableClient ~= nil
+    and server.pos.X == comparableClient.pos.X
+    and server.pos.Y == comparableClient.pos.Y
+    and server.pos.Z == comparableClient.pos.Z
+local rejectPass = rejectPercent <= 1
+local medianPass = medianGap <= 3
+local partialPass = partialAcceptedPackets > 0 and staleCommands > 0
+
+print(
+    string.format(
+        "netsim: sent=%d accepted=%d rejected=%d lost=%d reject_pct=%.2f median_gap=%.1f final_match=%s partial=%d stale=%d clock_ok=%s reject_ok=%s median_ok=%s",
+        sentPackets,
+        acceptedPackets,
+        rejectedPackets,
+        lostPackets,
+        rejectPercent,
+        medianGap,
+        tostring(finalComparableMatch),
+        partialAcceptedPackets,
+        staleCommands,
+        tostring(continuousClockPass),
+        tostring(rejectPass),
+        tostring(medianPass)
+    )
+)
+if not continuousClockPass or not rejectPass or not medianPass or not finalComparableMatch or not partialPass then
+    print("FAIL netsim D-21 thresholds")
+    os.exit(1)
+else
+    print("PASS netsim D-21 thresholds")
+end
