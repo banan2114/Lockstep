@@ -7,6 +7,7 @@ local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
 local Debris = game:GetService("Debris")
+local SoundService = game:GetService("SoundService")
 local ContextActionService = game:GetService("ContextActionService")
 
 local Core = ReplicatedStorage:WaitForChild("Lockstep")
@@ -19,11 +20,14 @@ local Weapon = require(Core.Weapon)
 local Spread = require(Core.Spread)
 local Recoil = require(Core.Recoil)
 local View = require(Core.View)
+local Viewmodel = require(Core.Viewmodel)
+local Audio = require(Core.Audio)
 
 local Net = ReplicatedStorage:WaitForChild("Net")
 local Motion = Net:WaitForChild("Motion")
 local Snapshot = Net:WaitForChild("Snapshot")
 local ShotResult = Net:WaitForChild("shot_result")
+local ShotFired = Net:WaitForChild("shot_fired")
 
 local player = Players.LocalPlayer
 
@@ -70,6 +74,82 @@ local function viewSetting(name)
         end
     end
     return Config.View[name]
+end
+
+local function settingValue(name, defaultValue)
+    settingsFolder = settingsFolder or ReplicatedStorage:FindFirstChild("Settings")
+    if settingsFolder then
+        local value = settingsFolder:GetAttribute(name)
+        if value ~= nil then
+            return value
+        end
+    end
+    return defaultValue
+end
+
+local function releaseAudioSlot(slot, generation)
+    if not slot or not slot.busy or (generation and generation ~= slot.generation) then
+        return
+    end
+    slot.sound:Stop()
+    slot.sound.Parent = SoundService
+    slot.carrier.Parent = nil
+    Audio.release(slot)
+end
+
+local function createAudioSlot(name, definition)
+    local carrier = Instance.new("Part")
+    carrier.Name = "LockstepAudio_" .. name
+    carrier.Size = Vector3.new(Config.Audio.CarrierSize[1], Config.Audio.CarrierSize[2], Config.Audio.CarrierSize[3])
+    carrier.Anchored = true
+    carrier.CanCollide = false
+    carrier.CanQuery = false
+    carrier.CanTouch = false
+    carrier.Transparency = 1
+    carrier.Parent = nil
+
+    local sound = Instance.new("Sound")
+    sound.Name = name
+    sound.SoundId = definition.id
+    sound.RollOffMode = Enum.RollOffMode[Config.Audio.RollOffMode]
+    sound.RollOffMaxDistance = Config.Audio.MaxDistance
+    sound.Parent = SoundService
+    local slot = { sound = sound, carrier = carrier, generation = 0 }
+    sound.Ended:Connect(function()
+        releaseAudioSlot(slot)
+    end)
+    return slot
+end
+
+local audioPool = Audio.newPool(Config.Audio, Config.Audio.PoolSize, createAudioSlot)
+
+local function playSound(name, position)
+    local slot = Audio.acquire(audioPool, name)
+    if not slot then
+        return false
+    end
+    slot.generation = slot.generation + 1
+    local generation = slot.generation
+    slot.sound.SoundId = slot.definition.id
+    slot.sound.Volume = Audio.volume(
+        slot.definition,
+        Config.Audio.MasterVolume,
+        settingValue(Config.Audio.SettingsAttribute, Config.Audio.AudioVolume)
+    )
+    slot.sound.PlaybackSpeed = Audio.pitch(slot.definition)
+    if position then
+        slot.carrier.CFrame = CFrame.new(position)
+        slot.carrier.Parent = workspace
+        slot.sound.Parent = slot.carrier
+    else
+        slot.carrier.Parent = nil
+        slot.sound.Parent = SoundService
+    end
+    slot.sound:Play()
+    task.delay(Config.Audio.MaxLifetime, function()
+        releaseAudioSlot(slot, generation)
+    end)
+    return true
 end
 
 local function nextRandomSeed()
@@ -338,22 +418,84 @@ end
 local viewModel = Instance.new("Model")
 viewModel.Name = "LockstepViewmodel"
 local viewParts = {}
-local function makeViewPart(name, size, color)
+local skinTone = Color3.fromRGB(194, 151, 119)
+local darkMetal = Color3.fromRGB(32, 35, 39)
+local steel = Color3.fromRGB(103, 108, 113)
+local function makeViewPart(name, size, color, material, shape)
     local part = Instance.new("Part")
     part.Name = name
     part.Size = size
     part.Color = color
-    part.Material = Enum.Material.Metal
+    part.Material = material
     part.Anchored = true
     part.CanCollide = false
     part.CanQuery = false
     part.CanTouch = false
+    part.CastShadow = false
+    if shape == "Cylinder" then
+        part.Shape = Enum.PartType.Cylinder
+    end
     part.Parent = viewModel
     viewParts[name] = part
 end
-makeViewPart("Grip", Vector3.new(0.22, 0.42, 0.26), Color3.fromRGB(35, 35, 38))
-makeViewPart("Slide", Vector3.new(0.24, 0.18, 0.62), Color3.fromRGB(90, 92, 98))
-makeViewPart("Barrel", Vector3.new(0.1, 0.1, 0.28), Color3.fromRGB(25, 25, 28))
+makeViewPart("Frame", Vector3.new(1.0, 0.9, 2.6), darkMetal, Enum.Material.Metal)
+makeViewPart("Slide", Vector3.new(0.9, 0.62, 2.2), steel, Enum.Material.Metal)
+makeViewPart("Barrel", Vector3.new(0.34, 0.34, 1.2), darkMetal, Enum.Material.Metal, "Cylinder")
+makeViewPart("Muzzle", Vector3.new(0.42, 0.12, 0.42), steel, Enum.Material.Metal, "Cylinder")
+makeViewPart("Grip", Vector3.new(0.72, 1.35, 0.95), Color3.fromRGB(25, 27, 30), Enum.Material.Plastic)
+makeViewPart("GuardFront", Vector3.new(0.07, 0.32, 0.1), steel, Enum.Material.Metal)
+makeViewPart("GuardBottom", Vector3.new(0.07, 0.08, 0.52), steel, Enum.Material.Metal)
+makeViewPart("Magazine", Vector3.new(0.62, 1.1, 0.5), darkMetal, Enum.Material.Metal)
+makeViewPart("ReloadMagazine", Vector3.new(0.62, 1.1, 0.5), steel, Enum.Material.Metal)
+makeViewPart("RearSight", Vector3.new(0.3, 0.16, 0.12), darkMetal, Enum.Material.Metal)
+makeViewPart("FrontSight", Vector3.new(0.12, 0.18, 0.12), Color3.fromRGB(190, 104, 45), Enum.Material.Metal)
+makeViewPart("SlideCatch", Vector3.new(0.14, 0.1, 0.28), steel, Enum.Material.Metal)
+makeViewPart("Trigger", Vector3.new(0.08, 0.24, 0.12), steel, Enum.Material.Metal)
+makeViewPart("RightHand", Vector3.new(0.55, 0.55, 0.95), skinTone, Enum.Material.Plastic)
+makeViewPart("LeftHand", Vector3.new(0.55, 0.55, 0.95), skinTone, Enum.Material.Plastic)
+local viewmodelShotTick
+local viewmodelShakeTick
+local footstepState = {}
+local viewmodelBaseSizes = {}
+for name, part in pairs(viewParts) do
+    viewmodelBaseSizes[name] = part.Size
+end
+local appliedViewmodelScale = 1
+
+local function drawViewmodel(scale, bob, swayDegrees, recoilBack, recoilDegrees, animation)
+    if scale ~= appliedViewmodelScale then
+        for name, part in pairs(viewParts) do
+            part.Size = viewmodelBaseSizes[name] * scale
+        end
+        appliedViewmodelScale = scale
+    end
+    local vm = camera.CFrame
+        * CFrame.new(0.42 * scale, -0.42 * scale, -0.82 * scale)
+        * CFrame.Angles(math.rad(swayDegrees + recoilDegrees), 0, 0)
+        * CFrame.new(0, bob * scale, recoilBack * scale)
+    local function place(name, x, y, z, rx, ry, rz)
+        viewParts[name].CFrame = vm
+            * CFrame.new(x * scale, y * scale, z * scale)
+            * CFrame.Angles(math.rad(rx or 0), math.rad(ry or 0), math.rad(rz or 0))
+    end
+    place("Frame", 0, 0, 0)
+    place("Slide", 0, 0.43, -0.05 + animation.slideZ)
+    place("Barrel", 0, 0.06, -0.72, 0, 90, 0)
+    place("Muzzle", 0, 0.06, -1.36, 0, 90, 0)
+    place("Grip", 0, -0.78, 0.43, 12, 0, 0)
+    place("GuardFront", 0.34, -0.34, -0.13)
+    place("GuardBottom", 0.34, -0.5, -0.13)
+    place("Magazine", 0, -0.72 + animation.magazineY, 0.4)
+    place("ReloadMagazine", 0, -0.72 + animation.replacementY, 0.4)
+    viewParts.Magazine.Transparency = animation.magazineVisible and 0 or 1
+    viewParts.ReloadMagazine.Transparency = animation.replacementVisible and 0 or 1
+    place("RearSight", 0, 0.77, 0.82)
+    place("FrontSight", 0, 0.77, -0.96)
+    place("SlideCatch", 0.52, 0.12, 0.23)
+    place("Trigger", 0.05, -0.34, -0.12)
+    place("RightHand", 0.16, -1.18, 0.55, -12, -8, 8)
+    place("LeftHand", -0.38, -0.34, -0.18, 8, 4, -12)
+end
 
 local effectLimits = { flash = 2, tracer = 2, spark = 16 }
 local effectPools = { flash = {}, tracer = {}, spark = {} }
@@ -453,7 +595,7 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees)
     params.FilterDescendantsInstances = exclusions
     local rayResult = workspace:Raycast(origin, direction, params)
     local hitPosition = rayResult and rayResult.Position or origin + direction
-    local muzzle = camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
+    local muzzle = viewParts.Muzzle and viewParts.Muzzle.CFrame or camera.CFrame * CFrame.new(0.42, -0.42, -1.0)
 
     local flash = acquireEffect("flash")
     if flash then
@@ -499,6 +641,30 @@ local function createShotEffects(spreadOffset, yawDegrees, pitchDegrees)
     end
 end
 
+local function ejectCasing()
+    camera = workspace.CurrentCamera
+    if not camera then
+        return
+    end
+    local casing = Instance.new("Part")
+    casing.Name = "SpentCasing"
+    casing.Shape = Enum.PartType.Cylinder
+    casing.Size = Vector3.new(Config.View.CasingSize[1], Config.View.CasingSize[2], Config.View.CasingSize[3])
+    casing.Material = Enum.Material.Metal
+    casing.Color = Color3.fromRGB(184, 145, 75)
+    casing.Anchored = false
+    casing.CanCollide = false
+    casing.CanQuery = false
+    casing.CanTouch = false
+    casing.CFrame = (viewParts.Muzzle and viewParts.Muzzle.CFrame or camera.CFrame)
+        * CFrame.new(0.35, -0.08, 0)
+        * CFrame.Angles(0, 0, math.rad(90))
+    casing.AssemblyLinearVelocity = camera.CFrame.RightVector * Config.View.CasingEjectSpeed
+        + Vector3.new(0, Config.View.CasingUpSpeed, 0)
+    casing.Parent = workspace
+    Debris:AddItem(casing, Config.View.CasingLifetime)
+end
+
 UserInputService.InputBegan:Connect(function(input, processed)
     if input.KeyCode == Enum.KeyCode.F3 and not processed then
         debugOverlayEnabled = not debugOverlayEnabled
@@ -536,6 +702,7 @@ ShotResult.OnClientEvent:Connect(function(result)
     if not result.hit then
         return
     end
+    playSound("Hitmark")
     hitMarkerGeneration = hitMarkerGeneration + 1
     local generation = hitMarkerGeneration
     for _, frame in ipairs(hitMarkerFrames) do
@@ -548,6 +715,12 @@ ShotResult.OnClientEvent:Connect(function(result)
             end
         end
     end)
+end)
+
+ShotFired.OnClientEvent:Connect(function(shooter, position, seed)
+    if shooter ~= player and typeof(position) == "Vector3" and type(seed) == "number" then
+        playSound("Shot", position)
+    end
 end)
 
 local function axis(positive, negative)
@@ -593,7 +766,9 @@ RunService.Heartbeat:Connect(function(dt)
             Weapon.advance(clientWeapon, tick, Config.Weapon)
             if reloadPending then
                 commandButtons = commandButtons + Commands.BUTTON_RELOAD
-                Weapon.beginReload(clientWeapon, tick, Config.Weapon)
+                if Weapon.beginReload(clientWeapon, tick, Config.Weapon) then
+                    playSound("Click")
+                end
                 reloadPending = false
             end
             local shotFired = firePending and Weapon.fire(clientWeapon, tick, Config.Weapon) or false
@@ -615,7 +790,27 @@ RunService.Heartbeat:Connect(function(dt)
                 randomSeed
             )
             pending[#pending + 1] = cmd
+            local wasGrounded = pred.grounded
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
+            local footPosition = pred.pos
+            if wasGrounded and not pred.grounded and math.floor(commandButtons / Commands.BUTTON_JUMP) % 2 == 1 then
+                playSound("Jump", footPosition)
+            elseif not wasGrounded and pred.grounded then
+                playSound("Land", footPosition)
+            end
+            local horizontalSpeed = Vector3.new(pred.vel.X, 0, pred.vel.Z).Magnitude
+            if
+                Audio.stepDue(
+                    footstepState,
+                    tick,
+                    pred.grounded,
+                    horizontalSpeed,
+                    Config.Audio.StepTicks,
+                    Config.Audio.StepSpeedThreshold
+                )
+            then
+                playSound("Footstep", footPosition)
+            end
             rememberPrediction(tick)
             if shotFired then
                 local movement = Spread.movementFromVelocity(pred.vel, pred.ducked)
@@ -636,7 +831,11 @@ RunService.Heartbeat:Connect(function(dt)
                         )
                     )
                 end
+                viewmodelShotTick = tick
+                viewmodelShakeTick = tick
+                playSound("Shot")
                 createShotEffects(spreadOffset, cmd[5], cmd[6])
+                ejectCasing()
                 Recoil.fire(clientRecoilState, randomSeed, tick, Config.Weapon)
             end
             if firePending then
@@ -719,7 +918,19 @@ RunService.RenderStepped:Connect(function(dt)
         local effectivePitch = View.clampPitch(viewPitch + clientRecoilState.pitch, Config.View)
         local eyeHeight = pred.ducked and Config.Move.DuckEyeHeight or Config.Combat.EyeHeight
         local eye = pred.pos + Vector3.new(0, eyeHeight, 0)
-        camera.CFrame = CFrame.new(eye) * CFrame.fromEulerAnglesYXZ(math.rad(effectivePitch), math.rad(effectiveYaw), 0)
+        local shake = 0
+        if viewmodelShakeTick then
+            local shakeAge = tick - viewmodelShakeTick
+            if shakeAge >= 0 and shakeAge < Config.View.RecoilReturnTicks then
+                local shakeStrength = 1 - shakeAge / Config.View.RecoilReturnTicks
+                shake = 0.15
+                    * math.max(0, math.min(2, viewSetting("ScreenShake") or Config.View.ScreenShake))
+                    * shakeStrength
+            end
+        end
+        camera.CFrame = CFrame.new(eye)
+            * CFrame.fromEulerAnglesYXZ(math.rad(effectivePitch), math.rad(effectiveYaw), 0)
+            * CFrame.Angles(math.rad(shake), 0, 0)
 
         local size = viewSetting("CrosshairSize") or 6
         local gap = viewSetting("CrosshairGap") or 4
@@ -751,12 +962,19 @@ RunService.RenderStepped:Connect(function(dt)
         local viewmodelOn = viewSetting("ViewmodelOn") ~= false
         if viewmodelOn and not pred.ducked then
             viewModel.Parent = camera
-            local sway = math.clamp(pred.vel.Magnitude * 0.004, 0, 0.08)
-            local bob = math.sin(os.clock() * 8) * sway
-            local vm = camera.CFrame * CFrame.new(0.42 + bob, -0.42 + math.abs(bob), -0.82)
-            viewParts.Grip.CFrame = vm * CFrame.new(0, -0.1, 0.18)
-            viewParts.Slide.CFrame = vm * CFrame.new(0, 0.05, -0.08)
-            viewParts.Barrel.CFrame = vm * CFrame.new(0, 0.05, -0.52)
+            local scale = Viewmodel.clampScale(viewSetting("ViewmodelScale") or Config.View.ViewmodelScale, Config.View)
+            local speed = Vector3.new(pred.vel.X, 0, pred.vel.Z).Magnitude
+            local bob =
+                Viewmodel.bob(speed, tick / Config.Net.Tick, Config.View.BobSpeedPerCycle, Config.View.BobAmplitude)
+            local sway = Viewmodel.idleSway(
+                tick,
+                Config.Net.Tick,
+                Config.View.IdleSwayPeriodSeconds,
+                Config.View.IdleSwayDegrees
+            )
+            local recoilBack, recoilDegrees = Viewmodel.recoil(tick, viewmodelShotTick, Config.View)
+            local animation = Viewmodel.reload(tick, clientWeapon.reloadStartTick, clientWeapon.magazine, Config.View)
+            drawViewmodel(scale, bob, sway, recoilBack, recoilDegrees, animation)
         else
             viewModel.Parent = nil
         end

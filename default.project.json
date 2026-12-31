@@ -71,8 +71,10 @@
         "Snapshot": { "$className": "RemoteEvent" },
         "Shot": { "$className": "RemoteEvent" },
         "HitConfirm": { "$className": "RemoteEvent" },
-        "shot_result": { "$className": "RemoteEvent" }
-      }
+        "shot_result": { "$className": "RemoteEvent" },
+        "shot_fired": { "$className": "RemoteEvent" }
+      },
+      "Settings": { "$className": "Folder" }
     },
     "ServerScriptService": {
       "Server": { "$path": "src/server" }
