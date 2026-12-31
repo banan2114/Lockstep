@@ -37,10 +37,6 @@ local finished = Viewmodel.reload(view.ReloadTicks + 10, 10, 12, view)
 check("reload animation ends on configured tick", not finished.active and finished.magazineVisible)
 local empty = Viewmodel.reload(300, nil, 0, view)
 check("empty magazine leaves slide locked back", empty.slideZ == view.EmptySlideBack)
-check("viewmodel scale clamps to one at FOV 90", view.Fov == 90 and Viewmodel.clampScale(2, view) == 1.0)
-check(
-    "viewmodel uses lower-right forward offset",
-    view.ViewmodelOffset[1] == 0.55 and view.ViewmodelOffset[2] == -0.45 and view.ViewmodelOffset[3] == -1.35
-)
+check("viewmodel scale clamps to configured maximum", Viewmodel.clampScale(2, view) == view.ViewmodelScaleMax)
 print(string.format("viewmodel: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)

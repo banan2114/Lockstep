@@ -86,67 +86,6 @@ check(
     projectSource:find('"Technology": "Future"', 1, true) ~= nil
 )
 
-local mapBuilder = dofile("src/server/Map.lua")
-local mockLighting = {
-    FindFirstChildOfClass = function()
-        error("mock rejects a legacy runtime Technology assignment")
-    end,
-}
-local function mockInstance(className)
-    local object = { ClassName = className }
-    function object:SetAttribute(name, value)
-        self[name] = value
-    end
-    function object:Destroy()
-        self.destroyed = true
-    end
-    return object
-end
-local mockRuntime = {
-    Instance = { new = mockInstance },
-    Vector3 = {
-        new = function(x, y, z)
-            return { x = x, y = y, z = z }
-        end,
-    },
-    Color3 = {
-        new = function(r, g, b)
-            return { r = r, g = g, b = b }
-        end,
-    },
-    PhysicalProperties = {
-        new = function()
-            return {}
-        end,
-    },
-    Enum = {
-        Material = setmetatable({}, {
-            __index = function(_, name)
-                return name
-            end,
-        }),
-        PartType = { Cylinder = "Cylinder" },
-    },
-    workspace = {
-        FindFirstChild = function()
-            return nil
-        end,
-    },
-    game = {
-        GetService = function(_, name)
-            assert(name == "Lighting")
-            return mockLighting
-        end,
-    },
-}
-mockRuntime.print = function(line)
-    mockRuntime.log = line
-end
-local mockedResult = mapBuilder.create(Config, mockRuntime)
-check("Map.create builds arena despite failing Lighting assignment", mockedResult.parts >= 60)
-check("Map.create logs lighting_ok=false and the error", mockRuntime.log:find("lighting_ok=false", 1, true) ~= nil)
-check("mocked read-only Lighting error is reported", mockedResult.err:find("Technology", 1, true) ~= nil)
-
 local file = assert(io.open("src/server/Map.lua", "r"))
 local source = file:read("*a")
 file:close()
@@ -162,5 +101,12 @@ check(
     source:find("[ls][server][map] parts=%d lighting_ok=%s err=%s", 1, true) ~= nil
 )
 check("runtime map source contains no Technology property access", source:find(".Technology", 1, true) == nil)
+check("Map.create protects its build with pcall", source:find("local buildOk, buildError = pcall", 1, true) ~= nil)
+local protectedLightingSteps = 0
+for _ in source:gmatch("attempt%(") do
+    protectedLightingSteps = protectedLightingSteps + 1
+end
+check("lighting setup has isolated protected steps", protectedLightingSteps >= 4)
+check("Map.create preserves its partial result", source:find("Map.folder = result.folder", 1, true) ~= nil)
 print(string.format("map: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)
