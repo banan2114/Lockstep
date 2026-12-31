@@ -59,21 +59,32 @@ end
 local cfg = Config
 local st = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
 
--- 2 секунды вперёд (yaw 0 -> -Z)
-for i = 1, 128 do
+-- Одна секунда вперёд (yaw 0 -> -Z)
+for i = 1, 64 do
     Sim.step(st, { i, 1, 0, 0, 0 }, { cfg = cfg, trace = trace })
 end
 local speed = (vec(st.vel.X, 0, st.vel.Z)).Magnitude
-check("run speed ~ RunSpeed", math.abs(speed - Config.Move.RunSpeed) < 6, speed)
-check("moved forward -Z", st.pos.Z < -100, st.pos.Z)
+check("run speed ~ RunSpeed", math.abs(speed - Config.Move.RunSpeed) < 2, speed)
+check("one second displacement <= 23 studs", math.abs(st.pos.Z) <= 23, st.pos.Z)
+check("moved forward -Z", st.pos.Z < -10, st.pos.Z)
+
+local duck = { pos = vec(0, 0, 0), vel = vec(0, 0, 0), yaw = 0, grounded = true }
+for i = 1, 128 do
+    Sim.step(duck, { i, 1, 0, 2, 0 }, { cfg = cfg, trace = trace })
+end
+check("duck state tracked", duck.ducked == true)
+check("duck speed scaled", (vec(duck.vel.X, 0, duck.vel.Z)).Magnitude <= Config.Move.RunSpeed * 0.4 + 1)
 
 -- прыжок
 local before = st.pos.Y
 Sim.step(st, { 129, 0, 0, 1, 0 }, { cfg = cfg, trace = trace })
 check("jumped", st.pos.Y > before)
+local jumpHeight = st.pos.Y - before
 for i = 130, 200 do
     Sim.step(st, { i, 0, 0, 0, 0 }, { cfg = cfg, trace = trace })
+    jumpHeight = math.max(jumpHeight, st.pos.Y - before)
 end
+check("jump height <= 5 studs", jumpHeight <= 5, jumpHeight)
 check("landed back", st.grounded and math.abs(st.pos.Y) < 0.01, st.pos.Y)
 
 -- воздух: разгон не больше AirSpeedCap за тик
