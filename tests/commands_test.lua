@@ -32,6 +32,13 @@ check("too big", Commands.validate(big, S()) == nil)
 check("tick back", Commands.validate({ { 5, 0, 0, 0 } }, S(5)) == nil)
 check("tick float", Commands.validate({ { 1.5, 0, 0, 0 } }, S(0)) == nil)
 check("tick ahead", Commands.validate({ { 500, 0, 0, 0 } }, S(0, 100)) == nil)
+local atWindow = Commands.validate({ { 108, 0, 0, 0 } }, S(100, 100))
+check("tick at window limit", atWindow ~= nil)
+local beyondWindow, beyondReason = Commands.validate({ { 109, 0, 0, 0 } }, S(100, 100))
+check(
+    "tick beyond window limit",
+    beyondWindow == nil and string.find(beyondReason, "tick too far ahead", 1, true) ~= nil
+)
 
 -- клиент не может двигаться быстрее одной единицы за тик
 check("speed hack", Commands.validate({ { 1, 1, 0, 0 }, { 2, 1, 0, 0 }, { 3, 1, 0, 0 } }, S(0)) ~= nil)
