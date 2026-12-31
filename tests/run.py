@@ -3,7 +3,9 @@ import glob, sys
 from lupa.luajit21 import LuaRuntime
 
 bad = 0
-for f in sorted(glob.glob("tests/*_test.lua")):
+# Explicitly register the diagnostic stand; its own metrics never fail the suite.
+test_files = sorted(set(glob.glob("tests/*_test.lua") + ["tests/netsim_test.lua"]))
+for f in test_files:
     L = LuaRuntime(unpack_returned_tuples=True)
     L.execute("EXITED = nil; os.exit = function(c) EXITED = c or 0 end")
     try:
