@@ -39,6 +39,20 @@ local bodyFolder = Instance.new("Folder")
 bodyFolder.Name = "Bodies"
 bodyFolder.Parent = workspace
 local bodyModels = {}
+local viewYaw, viewPitch, recoilKick = 0, 0, 0
+local settingsFolder = ReplicatedStorage:FindFirstChild("Settings")
+local camera = workspace.CurrentCamera
+
+local function viewSetting(name)
+    settingsFolder = settingsFolder or ReplicatedStorage:FindFirstChild("Settings")
+    if settingsFolder then
+        local value = settingsFolder:GetAttribute(name)
+        if value ~= nil then
+            return value
+        end
+    end
+    return Config.View[name]
+end
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -160,6 +174,55 @@ if player.Character then
     onLocalCharacter(player.Character)
 end
 
+local cameraGui = Instance.new("ScreenGui")
+cameraGui.Name = "LockstepHUD"
+cameraGui.IgnoreGuiInset = true
+cameraGui.ResetOnSpawn = false
+cameraGui.Parent = player:WaitForChild("PlayerGui")
+local crosshair = {}
+for _, name in ipairs({ "Up", "Down", "Left", "Right", "Dot" }) do
+    local frame = Instance.new("Frame")
+    frame.Name = name
+    frame.BorderSizePixel = 0
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Parent = cameraGui
+    crosshair[name] = frame
+end
+local viewModel = Instance.new("Model")
+viewModel.Name = "LockstepViewmodel"
+local viewParts = {}
+local function makeViewPart(name, size, color)
+    local part = Instance.new("Part")
+    part.Name = name
+    part.Size = size
+    part.Color = color
+    part.Material = Enum.Material.Metal
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanQuery = false
+    part.CanTouch = false
+    part.Parent = viewModel
+    viewParts[name] = part
+end
+makeViewPart("Grip", Vector3.new(0.22, 0.42, 0.26), Color3.fromRGB(35, 35, 38))
+makeViewPart("Slide", Vector3.new(0.24, 0.18, 0.62), Color3.fromRGB(90, 92, 98))
+makeViewPart("Barrel", Vector3.new(0.1, 0.1, 0.28), Color3.fromRGB(25, 25, 28))
+
+UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+UserInputService.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement then
+        local sensitivity = viewSetting("Sens") or 1
+        viewYaw = (viewYaw - input.Delta.X * sensitivity * 0.002 + math.pi) % (math.pi * 2) - math.pi
+        viewPitch = math.clamp(viewPitch - input.Delta.Y * sensitivity * 0.002, -89, 89)
+    end
+end)
+UserInputService.WindowFocusReleased:Connect(function()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+end)
+UserInputService.WindowFocused:Connect(function()
+    UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+end)
+
 local function axis(positive, negative)
     local a = UserInputService:IsKeyDown(positive) and 1 or 0
     local b = UserInputService:IsKeyDown(negative) and 1 or 0
@@ -180,10 +243,9 @@ RunService.Heartbeat:Connect(function(dt)
         return
     end
 
-    -- yaw берём с камеры: в FPS смотреть должен клиент, а движение считает сервер
-    local look = workspace.CurrentCamera.CFrame.LookVector
-    local yaw = math.atan2(-look.X, -look.Z)
-    local pitch = math.deg(math.asin(math.clamp(look.Y, -1, 1)))
+    -- Углы камеры принадлежат клиенту; pitch уже включает визуальную отдачу.
+    local yaw = viewYaw
+    local pitch = math.clamp(viewPitch + recoilKick, -89, 89)
     pred.yaw = yaw
 
     local fwd = axis(Enum.KeyCode.W, Enum.KeyCode.S)
@@ -255,12 +317,62 @@ RunService.Heartbeat:Connect(function(dt)
     end
 end)
 
-RunService.RenderStepped:Connect(function()
+RunService.RenderStepped:Connect(function(dt)
+    camera = workspace.CurrentCamera
+    if camera then
+        camera.CameraType = Enum.CameraType.Scriptable
+        camera.FieldOfView = viewSetting("Fov") or 90
+        recoilKick = recoilKick * math.exp(-dt * 8)
+        local effectivePitch = math.clamp(viewPitch + recoilKick, -89, 89)
+        local eyeHeight = pred.ducked and Config.Move.DuckEyeHeight or Config.Combat.EyeHeight
+        local eye = pred.pos + Vector3.new(0, eyeHeight, 0)
+        camera.CFrame = CFrame.new(eye) * CFrame.Angles(0, viewYaw, 0) * CFrame.Angles(math.rad(effectivePitch), 0, 0)
+
+        local size = viewSetting("CrosshairSize") or 6
+        local gap = viewSetting("CrosshairGap") or 4
+        local thickness = viewSetting("CrosshairThickness") or 2
+        local color = viewSetting("CrosshairColor") or { 1, 1, 1 }
+        if typeof(color) ~= "Color3" then
+            color = Color3.new(color[1] or 1, color[2] or 1, color[3] or 1)
+        end
+        for _, frame in pairs(crosshair) do
+            frame.BackgroundColor3 = color
+            frame.Visible = true
+        end
+        crosshair.Up.AnchorPoint = Vector2.new(0.5, 1)
+        crosshair.Up.Position = UDim2.new(0.5, 0, 0.5, -gap)
+        crosshair.Up.Size = UDim2.fromOffset(thickness, size)
+        crosshair.Down.AnchorPoint = Vector2.new(0.5, 0)
+        crosshair.Down.Position = UDim2.new(0.5, 0, 0.5, gap)
+        crosshair.Down.Size = UDim2.fromOffset(thickness, size)
+        crosshair.Left.AnchorPoint = Vector2.new(1, 0.5)
+        crosshair.Left.Position = UDim2.new(0.5, -gap, 0.5, 0)
+        crosshair.Left.Size = UDim2.fromOffset(size, thickness)
+        crosshair.Right.AnchorPoint = Vector2.new(0, 0.5)
+        crosshair.Right.Position = UDim2.new(0.5, gap, 0.5, 0)
+        crosshair.Right.Size = UDim2.fromOffset(size, thickness)
+        crosshair.Dot.AnchorPoint = Vector2.new(0.5, 0.5)
+        crosshair.Dot.Position = UDim2.new(0.5, 0, 0.5, 0)
+        crosshair.Dot.Size = UDim2.fromOffset(thickness, thickness)
+
+        local viewmodelOn = viewSetting("ViewmodelOn") ~= false
+        if viewmodelOn and not pred.ducked then
+            viewModel.Parent = camera
+            local sway = math.clamp(pred.vel.Magnitude * 0.004, 0, 0.08)
+            local bob = math.sin(os.clock() * 8) * sway
+            local vm = camera.CFrame * CFrame.new(0.42 + bob, -0.42 + math.abs(bob), -0.82)
+            viewParts.Grip.CFrame = vm * CFrame.new(0, -0.1, 0.18)
+            viewParts.Slide.CFrame = vm * CFrame.new(0, 0.05, -0.08)
+            viewParts.Barrel.CFrame = vm * CFrame.new(0, 0.05, -0.52)
+        else
+            viewModel.Parent = nil
+        end
+    end
+
     if latestWorldTick <= 0 then
         return
     end
     local renderTick = Interp.renderTick(latestWorldTick, Config.View.InterpTicks, Config.Combat.MaxUnlagTicks)
-    local camera = workspace.CurrentCamera
     for _, otherPlayer in ipairs(Players:GetPlayers()) do
         if otherPlayer ~= player and otherPlayer.Character then
             local char = otherPlayer.Character
