@@ -20,6 +20,7 @@ local Snapshot = Net:WaitForChild("Snapshot")
 local player = Players.LocalPlayer
 
 local character, root
+local bodyOffset = 3
 local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded = false }
 local tick = 0
 local pending = {}
@@ -39,8 +40,13 @@ end
 local function onCharacter(newCharacter)
     character = newCharacter
     root = newCharacter:WaitForChild("HumanoidRootPart", 5)
+    local humanoid = newCharacter:FindFirstChildOfClass("Humanoid")
     if root then
-        pred.pos = root.Position
+        bodyOffset = 3
+        if humanoid and root.Size and root.Size.Y > 0 then
+            bodyOffset = root.Size.Y / 2 + humanoid.HipHeight
+        end
+        pred.pos = root.Position - Vector3.new(0, bodyOffset, 0)
     end
 end
 
@@ -109,7 +115,7 @@ RunService.Heartbeat:Connect(function(dt)
 
     -- видимое тело идёт за предсказанием; в продакшене вместо этого двигают
     -- локальную копию (см. Bodies), чтобы репликация сервера не дралась с клиентом
-    root.CFrame = CFrame.new(pred.pos) * CFrame.Angles(0, pred.yaw, 0)
+    root.CFrame = CFrame.new(pred.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, pred.yaw, 0)
     root.AssemblyLinearVelocity = pred.vel
 end)
 
