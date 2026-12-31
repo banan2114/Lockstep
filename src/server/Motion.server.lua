@@ -205,17 +205,31 @@ local function processShot(player, st, cmd)
     if commandTick - st.lastFireTick < Config.Combat.FireCooldownTicks then
         return
     end
-    st.lastFireTick = commandTick
     if not st.root or not st.root.Parent then
         return
     end
 
+    local combat = Config.Combat
+    local confirmedTick = LagComp.clampTick(commandTick, st.serverTick, combat.MaxRewindTicks)
+    local own = combatHistory:sampleAt(player, confirmedTick)
+    if not own then
+        print(
+            string.format(
+                "[ls][server][shot] shooter=%s target=- cmdTick=%d rewindTick=%d dist=-1 damage=0 health=- rej=no-own-history origin=na/na/na",
+                player.Name,
+                commandTick,
+                confirmedTick
+            )
+        )
+        return
+    end
+
+    st.lastFireTick = commandTick
     local yaw = math.rad(cmd[5] or 0)
     local pitch = math.rad(cmd[6] or 0)
     local direction = Vector3.new(-math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch))
-    local origin = st.root.Position + Vector3.new(0, 1.5, 0)
-    local combat = Config.Combat
-    local result = LagComp.resolve(combatHistory, player, commandTick, st.serverTick, origin, direction, {
+    local origin = own.pos + Vector3.new(0, combat.EyeHeight, 0)
+    local result = LagComp.resolve(combatHistory, player, confirmedTick, st.serverTick, origin, direction, {
         maxTicks = combat.MaxRewindTicks,
         range = combat.Range,
         halfExtents = { combat.HitHalfX, combat.HitHalfY, combat.HitHalfZ },
@@ -252,14 +266,17 @@ local function processShot(player, st, cmd)
 
     print(
         string.format(
-            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s",
+            "[ls][server][shot] shooter=%s target=%s cmdTick=%d rewindTick=%d dist=%.2f damage=%d health=%s origin=%.1f/%.1f/%.1f",
             player.Name,
             target and target.Name or "-",
             commandTick,
             result.tick,
             result.dist or -1,
             damage,
-            tostring(healthAfter)
+            tostring(healthAfter),
+            origin.X,
+            origin.Y,
+            origin.Z
         )
     )
 end

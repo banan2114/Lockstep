@@ -95,5 +95,37 @@ local outside = LagComp.resolve(combat, "shooter", 10, 10, vec(0, 3, 0), vec(0, 
 })
 check("resolve respects weapon range", outside.targetId == nil)
 
+local movingHistory = LagComp.new(64)
+local shotTick = 100
+movingHistory:record("shooter", shotTick, vec(0, 0, 0), 0, true)
+movingHistory:record("target", shotTick, vec(0, 0, -10), 0, true)
+movingHistory:record("shooter", shotTick + 40, vec(100, 0, 0), 0, true)
+movingHistory:record("target", shotTick + 40, vec(0, 0, -10), 0, true)
+local ownAtShot = movingHistory:sampleAt("shooter", shotTick)
+local historicalOrigin = vec(ownAtShot.pos.x, ownAtShot.pos.y + 4.5, ownAtShot.pos.z)
+local rewindOptions = {
+    maxTicks = 192,
+    range = 30,
+    halfExtents = { 1, 3, 1 },
+    headOffset = 4.5,
+    headHalf = 0.8,
+}
+local historicalShot =
+    LagComp.resolve(movingHistory, "shooter", shotTick, shotTick + 40, historicalOrigin, vec(0, 0, -1), rewindOptions)
+local currentOriginShot =
+    LagComp.resolve(movingHistory, "shooter", shotTick, shotTick + 40, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
+check("shooter origin rewinds and hits", historicalShot.targetId == "target" and historicalShot.tick == shotTick)
+check("current shooter origin misses historical target", currentOriginShot.targetId == nil)
+
+local expiredHistory = LagComp.new(4)
+for tick = shotTick + 37, shotTick + 40 do
+    expiredHistory:record("shooter", tick, vec(100, 0, 0), 0, true)
+    expiredHistory:record("target", tick, vec(0, 0, -10), 0, true)
+end
+local expiredOwn = expiredHistory:sampleAt("shooter", shotTick)
+local expiredResolve =
+    LagComp.resolve(expiredHistory, "shooter", shotTick, shotTick + 40, vec(100, 4.5, 0), vec(0, 0, -1), rewindOptions)
+check("missing shooter history rejects rewind", expiredOwn == nil and expiredResolve.rejected == true)
+
 print(string.format("lagcomp: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)

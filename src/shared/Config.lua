@@ -39,6 +39,7 @@ Config.Combat = {
     HitHalfY = 3,
     HitHalfZ = 1.5,
     HeadOffset = 4.5,
+    EyeHeight = 4.5,
     HeadHalf = 0.8,
     Damage = 25,
     FireCooldownTicks = 8,
