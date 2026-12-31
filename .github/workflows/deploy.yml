@@ -62,11 +62,22 @@ jobs:
         env:
           ROBLOX_API_KEY: ${{ secrets.ROBLOX_API_KEY }}
         run: |
-          ./rojo/rojo upload \
-            --asset-id "${{ steps.ids.outputs.place }}" \
-            --universe_id "${{ steps.ids.outputs.universe }}" \
-            --api-key "$ROBLOX_API_KEY"
-          echo "опубликовано: place ${{ steps.ids.outputs.place }}"
+          for attempt in 1 2 3; do
+            if ./rojo/rojo upload \
+              --asset-id "${{ steps.ids.outputs.place }}" \
+              --universe_id "${{ steps.ids.outputs.universe }}" \
+              --api-key "$ROBLOX_API_KEY"; then
+              echo "опубликовано: place ${{ steps.ids.outputs.place }}"
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Попытка $attempt не удалась, повтор через 60 с."
+              sleep 60
+            else
+              echo "::warning::Попытка $attempt не удалась, попытки исчерпаны."
+            fi
+          done
+          exit 1
 
       - name: publish skipped
         if: env.HAS_ROBLOX_KEY != 'true' || steps.ids.outputs.ready != 'yes'

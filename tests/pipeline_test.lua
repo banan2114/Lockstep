@@ -94,6 +94,23 @@ check(
         and firstColdTick.deferred == 15
 )
 
+local chargePipeline = newStack(64, 16)
+warm(chargePipeline, 16)
+local chargeState = { lastTick = 0, serverTick = 1000 }
+local firstChargeSubmit = submitRange(chargePipeline, chargeState, 1, 16)
+local chargedTick = chargePipeline:tick()
+local secondChargeSubmit = submitRange(chargePipeline, chargeState, 17, 32)
+local rebalancedTick = chargePipeline:tick()
+check(
+    "charge is spent and only one tick re-banks",
+    firstChargeSubmit
+        and chargedTick.taken == 16
+        and chargedTick.deferred == 0
+        and secondChargeSubmit
+        and rebalancedTick.taken == 1
+        and rebalancedTick.deferred == 15
+)
+
 local bulkPipeline = newStack(128, 128)
 warm(bulkPipeline, 128)
 local bulkState = { lastTick = 0, serverTick = 1000 }
