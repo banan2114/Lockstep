@@ -52,6 +52,13 @@ local function onCharacter(player, character)
     if not st then
         return
     end
+    if Config.Net.Debug then
+        st.acc = 0
+        st.rej = 0
+        st.drop = 0
+        st.snap = 0
+        st.lastRej = "-"
+    end
     local hrp = character:WaitForChild("HumanoidRootPart", 5)
     local humanoid = character:FindFirstChildOfClass("Humanoid")
     if not hrp then
@@ -138,6 +145,9 @@ Motion.OnServerEvent:Connect(function(player, batch)
         return
     end
     if rateLimited(st, os.clock()) then
+        if Config.Net.Debug then
+            st.rej = (st.rej or 0) + 1
+        end
         return
     end -- молча: спам не должен доходить до симуляции
 
@@ -145,6 +155,11 @@ Motion.OnServerEvent:Connect(function(player, batch)
     local clean, err = Commands.validate(batch, stateForValidation)
     if not clean then
         -- отказ не «наказывает», а откатывает: клиент получит снапшот и встанет на истину
+        if Config.Net.Debug then
+            st.rej = (st.rej or 0) + 1
+            st.lastRej = err
+            st.snap = (st.snap or 0) + 1
+        end
         Snapshot:FireClient(player, { tick = st.lastApplied, pos = st.pos, vel = st.vel, reject = err })
         return
     end
@@ -153,11 +168,16 @@ Motion.OnServerEvent:Connect(function(player, batch)
         if #st.queue < MAX_QUEUE then
             st.queue[#st.queue + 1] = cmd
             st.lastTick = cmd[1]
+            if Config.Net.Debug then
+                st.acc = (st.acc or 0) + 1
+            end
+        elseif Config.Net.Debug then
+            st.drop = (st.drop or 0) + 1
         end
     end
 end)
 
-local function stepOne(st)
+local function stepOne(player, st)
     local nextTick = st.lastApplied + 1
     local cmd = st.queue[1]
 
@@ -170,6 +190,9 @@ local function stepOne(st)
         while st.queue[1] and st.queue[1][1] < nextTick and dropped < MAX_QUEUE / 2 do
             table.remove(st.queue, 1)
             dropped = dropped + 1
+            if Config.Net.Debug then
+                st.drop = (st.drop or 0) + 1
+            end
         end
         cmd = st.queue[1]
         if cmd and cmd[1] == nextTick then
@@ -199,21 +222,32 @@ local function stepOne(st)
     end
 
     if nextTick % Config.Net.SnapshotEvery == 0 then
-        local player = nil
-        for p, s in pairs(state) do
-            if s == st then
-                player = p
-                break
-            end
+        if Config.Net.Debug then
+            st.snap = st.snap + 1
         end
-        if player then
-            Snapshot:FireClient(player, {
-                tick = nextTick,
-                pos = st.pos,
-                vel = st.vel,
-                grounded = st.grounded,
-            })
-        end
+        Snapshot:FireClient(player, {
+            tick = nextTick,
+            pos = st.pos,
+            vel = st.vel,
+            grounded = st.grounded,
+        })
+    end
+
+    if Config.Net.Debug and st.lastApplied % Config.Net.LogEvery == 0 then
+        print(
+            string.format(
+                "[ls][server][%s] tick=%d cliTick=%d q=%d acc=%d rej=%d drop=%d snap=%d lastRej=%s",
+                player.Name,
+                st.lastApplied,
+                st.lastTick,
+                #st.queue,
+                st.acc or 0,
+                st.rej or 0,
+                st.drop or 0,
+                st.snap or 0,
+                st.lastRej or "-"
+            )
+        )
     end
 end
 
@@ -237,8 +271,8 @@ RunService.Heartbeat:Connect(function(dt)
     accumulator = accumulator + math.min(dt, 0.25)
     local steps = 0
     while accumulator >= DT and steps < 4 do
-        for _, st in pairs(state) do
-            stepOne(st)
+        for player, st in pairs(state) do
+            stepOne(player, st)
         end
         accumulator = accumulator - DT
         steps = steps + 1

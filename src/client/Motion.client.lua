@@ -25,6 +25,7 @@ local pred = { pos = Vector3.new(0, 5, 0), vel = Vector3.zero, yaw = 0, grounded
 local tick = 0
 local pending = {}
 local ducking = false
+local snapTick, snapPos, corr, lastRej
 
 local function trace(origin, dir)
     local params = RaycastParams.new()
@@ -47,6 +48,12 @@ local function onCharacter(newCharacter)
             bodyOffset = root.Size.Y / 2 + humanoid.HipHeight
         end
         pred.pos = root.Position - Vector3.new(0, bodyOffset, 0)
+    end
+    if Config.Net.Debug then
+        snapTick = 0
+        snapPos = pred.pos
+        corr = 0
+        lastRej = "-"
     end
 end
 
@@ -117,11 +124,31 @@ RunService.Heartbeat:Connect(function(dt)
     -- локальную копию (см. Bodies), чтобы репликация сервера не дралась с клиентом
     root.CFrame = CFrame.new(pred.pos + Vector3.new(0, bodyOffset, 0)) * CFrame.Angles(0, pred.yaw, 0)
     root.AssemblyLinearVelocity = pred.vel
+
+    if Config.Net.Debug and tick % Config.Net.LogEvery == 0 then
+        print(
+            string.format(
+                "[ls][client] tick=%d snapTick=%d drift=%d dist=%.2f corr=%d rej=%s pending=%d",
+                tick,
+                snapTick or 0,
+                tick - (snapTick or 0),
+                (pred.pos - (snapPos or pred.pos)).Magnitude,
+                corr or 0,
+                lastRej or "-",
+                #pending
+            )
+        )
+    end
 end)
 
 Snapshot.OnClientEvent:Connect(function(snap)
     if snap.reject then
         -- сервер не принял батч: синхронизируемся и чистим очередь
+        if Config.Net.Debug then
+            snapTick = snap.tick
+            snapPos = snap.pos
+            lastRej = snap.reject
+        end
         pred.pos = snap.pos
         pred.vel = snap.vel or Vector3.zero
         pending = {}
@@ -129,8 +156,15 @@ Snapshot.OnClientEvent:Connect(function(snap)
         return
     end
 
+    if Config.Net.Debug then
+        snapTick = snap.tick
+        snapPos = snap.pos
+    end
     local error_ = (pred.pos - snap.pos).Magnitude
     if error_ > Config.Net.SnapDistance then
+        if Config.Net.Debug then
+            corr = corr + 1
+        end
         pred.pos = snap.pos
         pred.vel = snap.vel or pred.vel
         tick = snap.tick
