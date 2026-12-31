@@ -248,7 +248,7 @@ local accumulator = 0
 RunService.Heartbeat:Connect(function(dt)
     accumulator = accumulator + math.min(dt, 0.25)
     local steps = 0
-    while accumulator >= DT and steps < 4 do
+    while accumulator >= DT and steps < 8 do
         for player, st in pairs(state) do
             st.serverTick = st.serverTick + 1
             local r = st.pipe:tick()
@@ -271,7 +271,7 @@ RunService.Heartbeat:Connect(function(dt)
         accumulator = accumulator - DT
         steps = steps + 1
     end
-    if steps == 4 then
+    if steps == 8 then
         accumulator = 0
     end -- мы не догоняем мир, мы сбрасываем долг
 end)
