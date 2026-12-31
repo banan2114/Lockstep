@@ -54,7 +54,7 @@ local function onCharacter(player, character)
     end
     local hrp = character:WaitForChild("HumanoidRootPart", 5)
     local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if not hrp or not humanoid then
+    if not hrp then
         return
     end
 
@@ -90,28 +90,29 @@ local function onCharacter(player, character)
     end
 
     -- ключевое: клиент не владеет телом и не двигает его физикой
-    hrp.Anchored = true
     local ownerOk, err = pcall(hrp.SetNetworkOwner, hrp, nil)
     if not ownerOk then
         warn("network owner не снят: " .. tostring(err))
     end
-    humanoid.WalkSpeed = 0
-    humanoid.JumpPower = 0
-    humanoid.AutoRotate = false
+    hrp.Anchored = true
+
+    local bodyOffset = 3
+    if humanoid and hrp.Size and hrp.Size.Y > 0 then
+        bodyOffset = hrp.Size.Y / 2 + humanoid.HipHeight
+    end
+    st.bodyOffset = bodyOffset
+    if humanoid then
+        humanoid.WalkSpeed = 0
+        humanoid.JumpPower = 0
+        humanoid.AutoRotate = false
+    end
 
     st.root = hrp
-    st.pos = hrp.Position
+    st.pos = hrp.Position - Vector3.new(0, bodyOffset, 0)
     st.vel = Vector3.zero
     st.grounded = false
     st.lastApplied = st.lastTick
     st.trace = traceFor(character)
-
-    local ok, spawn = pcall(function()
-        return character:GetPivot()
-    end)
-    if ok then
-        st.pos = spawn.Position
-    end
 end
 
 local function rateLimited(st, now)
@@ -187,14 +188,14 @@ local function stepOne(st)
     end
 
     if st.pos.Y < -200 then -- упал с карты: на респавн, а не в бесконечность
-        st.pos = Vector3.new(0, 5, 0)
+        st.pos = Vector3.new(0, 1, 0)
         st.vel = Vector3.zero
     end
 
     st.lastApplied = nextTick
 
     if st.root and st.root.Parent then
-        st.root.CFrame = CFrame.new(st.pos) * CFrame.Angles(0, st.yaw, 0)
+        st.root.CFrame = CFrame.new(st.pos + Vector3.new(0, st.bodyOffset, 0)) * CFrame.Angles(0, st.yaw, 0)
     end
 
     if nextTick % Config.Net.SnapshotEvery == 0 then
