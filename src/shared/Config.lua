@@ -43,6 +43,7 @@ Config.Combat = {
     HeadHalf = 0.8,
     Damage = 25,
     FireCooldownTicks = 8,
+    MaxUnlagTicks = 13,
     MaxRewindTicks = 192,
 }
 

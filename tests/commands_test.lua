@@ -103,5 +103,29 @@ check(
 )
 check("parsed fields include pitch", Commands.parse({ 1, 0, 0, 0, 0, -30 }).pitch == -30)
 
+local sevenFieldCommand = Commands.build(10, 0.5, -0.25, 5, 45.12, -10.34, 8)
+local sevenFieldParsed = Commands.parse(sevenFieldCommand)
+check(
+    "7-field command roundtrip",
+    sevenFieldParsed ~= nil
+        and sevenFieldParsed.tick == 10
+        and math.abs(sevenFieldParsed.qfwd - sevenFieldCommand[2]) < 1e-9
+        and math.abs(sevenFieldParsed.qside - sevenFieldCommand[3]) < 1e-9
+        and sevenFieldParsed.buttons == 5
+        and sevenFieldParsed.yaw == 45.12
+        and sevenFieldParsed.pitch == -10.34
+        and sevenFieldParsed.viewTick == 8
+)
+check("viewTick lower bound accepted", Commands.parse({ 10, 0, 0, 0, 0, 0, 0 }).viewTick == 0)
+check("viewTick tick bound accepted", Commands.parse({ 10, 0, 0, 0, 0, 0, 10 }).viewTick == 10)
+check("negative viewTick rejected", Commands.parse({ 10, 0, 0, 0, 0, 0, -1 }) == nil)
+check("fractional viewTick rejected", Commands.parse({ 10, 0, 0, 0, 0, 0, 1.5 }) == nil)
+check("viewTick after shot rejected", Commands.parse({ 10, 0, 0, 0, 0, 0, 11 }) == nil)
+check("validation rejects viewTick after shot", Commands.validate({ { 10, 0, 0, 0, 0, 0, 11 } }, S(0, 10)) == nil)
+local legacyParsed = Commands.parse({ 10, 0, 0, 0, 0, 0 })
+local legacyValidated = Commands.validate({ { 10, 0, 0, 0, 0, 0 } }, S(0, 10))
+check("legacy command omits viewTick compatibly", legacyParsed ~= nil and legacyParsed.viewTick == nil)
+check("legacy normalized command omits viewTick", legacyValidated ~= nil and legacyValidated[1][7] == nil)
+
 print(string.format("commands: %d ok, %d fail", pass, fail))
 os.exit(fail == 0 and 0 or 1)

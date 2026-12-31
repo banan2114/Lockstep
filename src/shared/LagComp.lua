@@ -150,6 +150,17 @@ function LagComp.clampTick(tick, now, maxTicks)
     return tick
 end
 
+function LagComp.clampViewTick(viewTick, shotTick, maxUnlagTicks)
+    local rawView = viewTick == nil and shotTick or viewTick
+    local oldestAllowed = shotTick - maxUnlagTicks
+    if rawView < oldestAllowed then
+        return oldestAllowed, 1
+    elseif rawView > shotTick then
+        return shotTick, 1
+    end
+    return rawView, 0
+end
+
 function LagComp.rayBox(origin, direction, maxDistance, center, yaw, halfX, halfY, halfZ)
     local ox, oy, oz = coordinates(origin)
     local dx, dy, dz = coordinates(direction)
@@ -214,10 +225,9 @@ local function pointOnRay(origin, direction, distance)
     return makePositionLike(origin, ox + dx * distance, oy + dy * distance, oz + dz * distance)
 end
 
-function LagComp.resolve(history, shooterId, shotTick, now, origin, direction, options)
+function LagComp.resolve(history, shooterId, rewindTick, origin, direction, options)
     local opts = options or {}
-    local maxTicks = opts.maxTicks or 0
-    local confirmedTick = LagComp.clampTick(shotTick, now, maxTicks)
+    local confirmedTick = rewindTick
     local oldest = history:oldest()
     if oldest ~= nil and confirmedTick < oldest then
         return { targetId = nil, tick = confirmedTick, dist = nil, rejected = true }

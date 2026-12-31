@@ -1,5 +1,5 @@
 -- Протокол ввода. Клиент присылает только намерение, никогда — позицию.
--- Команда: { tick, qfwd, qside, buttons, yaw, pitch }
+-- Команда: { tick, qfwd, qside, buttons, yaw, pitch, viewTick }
 --   qfwd/qside квантованы в [-1,1], углы хранятся в градусах с шагом 0.01
 -- buttons: битовая маска 1=jump 2=duck 4=fire 8=alt
 -- Файл намеренно на чистом Lua 5.1: его можно гонять в тестах без Roblox.
@@ -50,7 +50,7 @@ local function quantizeAngle(value, minimum, maximum)
     return math.floor(value * ANGLE_QUANT + 0.5) / ANGLE_QUANT
 end
 
-function Commands.build(tick, qfwd, qside, buttons, yaw, pitch)
+function Commands.build(tick, qfwd, qside, buttons, yaw, pitch, viewTick)
     return {
         tick,
         Commands.quantize(qfwd),
@@ -58,20 +58,39 @@ function Commands.build(tick, qfwd, qside, buttons, yaw, pitch)
         buttons or 0,
         quantizeAngle(yaw or 0, YAW_MIN, YAW_MAX) or 0,
         quantizeAngle(pitch or 0, PITCH_MIN, PITCH_MAX) or 0,
+        viewTick,
     }
+end
+
+local function validViewTick(viewTick, tick)
+    return viewTick == nil
+        or (
+            type(tick) == "number"
+            and tick == math.floor(tick)
+            and type(viewTick) == "number"
+            and viewTick == viewTick
+            and viewTick == math.floor(viewTick)
+            and viewTick >= 0
+            and viewTick <= tick
+        )
 end
 
 function Commands.parse(command)
     if type(command) ~= "table" then
         return nil, "cmd: not a table"
     end
+    local tick, viewTick = command[1], command[7]
+    if not validViewTick(viewTick, tick) then
+        return nil, "cmd: bad viewTick"
+    end
     return {
-        tick = command[1],
+        tick = tick,
         qfwd = command[2],
         qside = command[3],
         buttons = command[4],
         yaw = command[5] or 0,
         pitch = command[6] or 0,
+        viewTick = viewTick,
     }
 end
 
@@ -103,6 +122,10 @@ function Commands.validate(batch, state)
         local t = c[1]
         if type(t) ~= "number" or t ~= math.floor(t) then
             return nil, "cmd[" .. i .. "]: tick not integer"
+        end
+        local viewTick = c[7]
+        if not validViewTick(viewTick, t) then
+            return nil, "cmd[" .. i .. "]: bad viewTick"
         end
         if t <= last then
             return nil, "cmd[" .. i .. "]: tick " .. t .. " <= " .. last
@@ -141,7 +164,7 @@ function Commands.validate(batch, state)
         end
 
         last = t
-        out[i] = { t, mx, my, buttons, yaw, pitch }
+        out[i] = { t, mx, my, buttons, yaw, pitch, viewTick }
     end
 
     return out
@@ -159,7 +182,7 @@ function Commands.limits()
         PITCH_MIN = PITCH_MIN,
         PITCH_MAX = PITCH_MAX,
         ANGLE_QUANT = ANGLE_QUANT,
-        FIELDS = 6,
+        FIELDS = 7,
     }
 end
 

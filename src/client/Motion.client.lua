@@ -108,7 +108,8 @@ RunService.Heartbeat:Connect(function(dt)
         acc = acc - 1 / Config.Net.Tick
         if tick < simTickRef + Config.Net.MaxFutureTicks then
             tick = tick + 1
-            local cmd = { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch }
+            local cmd =
+                { tick, Commands.quantize(fwd), Commands.quantize(str), buttons, math.deg(yaw), pitch, simTickRef }
             pending[#pending + 1] = cmd
             Sim.step(pred, cmd, { cfg = Config, trace = trace })
             rememberPrediction(tick)
