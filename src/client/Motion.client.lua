@@ -99,33 +99,33 @@ local function makeBodyPart(model, name, size, color, transparency)
     return part
 end
 
-local function hideParkedRig(character)
+local function hideParkedRig(rig)
     local function hideParts()
-        if not Bodies.isParked(character) then
+        if not Bodies.isParked(rig) then
             return
         end
-        for _, descendant in ipairs(character:GetDescendants()) do
+        for _, descendant in ipairs(rig:GetDescendants()) do
             if descendant:IsA("BasePart") then
                 descendant.LocalTransparencyModifier = 1
             end
         end
     end
     hideParts()
-    character:GetAttributeChangedSignal("Parked"):Connect(hideParts)
-    character.DescendantAdded:Connect(function(descendant)
-        if descendant:IsA("BasePart") and Bodies.isParked(character) then
+    rig:GetAttributeChangedSignal("Parked"):Connect(hideParts)
+    rig.DescendantAdded:Connect(function(descendant)
+        if descendant:IsA("BasePart") and Bodies.isParked(rig) then
             descendant.LocalTransparencyModifier = 1
         end
     end)
 end
 
-local function ensureBody(character)
-    local model = bodyModels[character]
+local function ensureBody(rig)
+    local model = bodyModels[rig]
     if model and model.Parent then
         return model
     end
     model = Instance.new("Model")
-    model.Name = "Body_" .. character.Name
+    model.Name = "Body_" .. rig.Name
     local rootPart = makeBodyPart(model, "HumanoidRootPart", Vector3.new(1, 1, 1), Color3.new(1, 1, 1), 1)
     model.PrimaryPart = rootPart
     local torso = makeBodyPart(model, "Torso", Vector3.new(2, 2, 1), Color3.fromRGB(65, 105, 225))
@@ -133,7 +133,7 @@ local function ensureBody(character)
     local leftLeg = makeBodyPart(model, "LeftLeg", Vector3.new(1, 2, 1), Color3.fromRGB(45, 45, 55))
     local rightLeg = makeBodyPart(model, "RightLeg", Vector3.new(1, 2, 1), Color3.fromRGB(45, 45, 55))
     model.Parent = bodyFolder
-    bodyModels[character] = model
+    bodyModels[rig] = model
     model:SetAttribute("TorsoPart", torso.Name)
     model:SetAttribute("HeadPart", head.Name)
     model:SetAttribute("LeftLegPart", leftLeg.Name)
@@ -202,7 +202,7 @@ for index = 1, 4 do
     local frame = Instance.new("Frame")
     frame.Name = "HitMarker" .. index
     frame.AnchorPoint = Vector2.new(0.5, 0.5)
-    frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+    frame.Position = UDim2.fromScale(0.5, 0.5)
     frame.Size = UDim2.fromOffset(9, 2)
     frame.Rotation = index % 2 == 0 and -45 or 45
     frame.BorderSizePixel = 0
@@ -522,7 +522,7 @@ RunService.RenderStepped:Connect(function(dt)
         crosshair.Right.Position = UDim2.new(0.5, gap, 0.5, 0)
         crosshair.Right.Size = UDim2.fromOffset(size, thickness)
         crosshair.Dot.AnchorPoint = Vector2.new(0.5, 0.5)
-        crosshair.Dot.Position = UDim2.new(0.5, 0, 0.5, 0)
+        crosshair.Dot.Position = UDim2.fromScale(0.5, 0.5)
         crosshair.Dot.Size = UDim2.fromOffset(thickness, thickness)
 
         local viewmodelOn = viewSetting("ViewmodelOn") ~= false
